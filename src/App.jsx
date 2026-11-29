@@ -1825,6 +1825,10 @@ function Shipments() {
   const [track, setTrack] = useState({});
   const [onlyUnasked, setOnlyUnasked] = useState(false);   // 只看「本周还没问过」的批次
   const [trkAsk, setTrkAsk] = useState(null);
+  // 半自动问货代（KK 2026-11-29）：askAll = 按货代分组的本周问话清单；pasteIn = 粘货代回复自动入库
+  const [askAll, setAskAll] = useState(null);
+  const [pasteIn, setPasteIn] = useState(null);
+  const [pasteBusy, setPasteBusy] = useState(false);
 
   const load = async () => {
     let q = supabase.from("shipments").select("*").eq("platform", platView);
@@ -2458,6 +2462,82 @@ function Shipments() {
     setTrkAsk(null);
   };
 
+  // ── 半自动问货代（KK 2026-11-29）─────────────────────────────────────
+  // 每周一：把「该问」的批次按物流商分组，一段话一个货代，复制粘到对应的群；
+  // 货代回复整段粘回来，自动按批次号切段 + 猜结论，改一下点入库。
+  const copyTxt = (txt, ok) => {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(txt).then(() => alert(ok)).catch(() => alert(txt));
+    } else alert(txt);
+  };
+  const askGroupsOf = () => {
+    const due = inTransitBatches.filter(needAsk);
+    const src = due.length ? due : inTransitBatches;
+    const map = {};
+    src.forEach(g => {
+      const p = String(batchVal(g, "logistics_provider") || "").trim() || "（未填物流商）";
+      (map[p] = map[p] || []).push(g);
+    });
+    return Object.entries(map).map(([prov, gs]) => {
+      const body = gs.map((g, i) => {
+        const lm = (g.rows.find(r => r.last_mile_no) || {}).last_mile_no || "";
+        const sd = batchVal(g, "ship_date") || "";
+        const dd = transitDays(g);
+        return `${i + 1}. ${g.key}${lm ? ` / 运单 ${lm}` : ""}${sd ? ` / ${sd} 发出` : ""}${dd != null ? `（已 ${dd} 天）` : ""}`;
+      }).join("\n");
+      const txt = `您好，麻烦帮查一下下面 ${gs.length} 批货现在到哪了：\n\n${body}\n\n有异常的麻烦单独说一下，都正常也回一句“正常”，辛苦！`;
+      return { prov, gs, txt };
+    }).sort((a, b) => b.gs.length - a.gs.length);
+  };
+  const openAskAll = () => setAskAll({ at: TODAY_S });
+  // 猜结论：异常关键词 > 要催关键词 > 默认「正常在途」
+  const guessNode = (s) => {
+    const t = String(s || "");
+    if (/异常|延误|查扣|扣关|查验|退运|丢失|破损|delay|retard|bloqu|perdu/i.test(t)) return "异常";
+    if (/稍等|确认一下|核实|待查|明天回|回头问|要问一下/i.test(t)) return "未回复·要催";
+    return "正常在途";
+  };
+  const parseReply = (raw) => {
+    const text = String(raw || "");
+    const up = text.toUpperCase();
+    const keys = inTransitBatches.map(g => g.key);
+    const items = [];
+    keys.forEach(k => {
+      const idx = up.indexOf(k.toUpperCase());
+      if (idx < 0) return;
+      let end = text.length;
+      keys.forEach(k2 => {
+        if (k2 === k) return;
+        const j = up.indexOf(k2.toUpperCase(), idx + k.length);
+        if (j > 0 && j < end) end = j;
+      });
+      const seg = text.slice(idx + k.length, end).replace(/^[\s:：,，、\-—.。]+/, "").replace(/\s+/g, " ").trim();
+      items.push({ batch: k, note: seg.slice(0, 140), node: guessNode(seg), pick: true });
+    });
+    return items;
+  };
+  const openPaste = () => setPasteIn({ raw: "", items: [] });
+  const savePaste = async () => {
+    const items = (pasteIn.items || []).filter(i => i.pick);
+    if (!items.length) return alert("没有勾选任何批次");
+    setPasteBusy(true);
+    const payload = items.map(i => ({
+      ship_batch: i.batch, platform: platView, node: i.node,
+      eta: null, note: i.note || null,
+      tracked_at: TODAY_S, tracked_by: myEmail || null,
+    }));
+    const { data, error } = await supabase.from("ship_tracking").insert(payload).select("*");
+    setPasteBusy(false);
+    if (error) return alert("写入失败: " + error.message);
+    setTrack(p => {
+      const n = { ...p };
+      (data || []).forEach(d => { n[d.ship_batch] = [d, ...(n[d.ship_batch] || [])]; });
+      return n;
+    });
+    setPasteIn(null);
+    alert(`已入库 ${items.length} 批`);
+  };
+
   const shownBatches = (onlyMine ? batches.filter(isMyTodo) : batches)
     .filter(g => !onlyUnasked || inTransit(g));
 
@@ -2589,6 +2669,20 @@ function Shipments() {
               {unaskedCount ? `${unaskedCount} 批该问了` : "全部跟过了"}
             </span>
             <span style={{ fontSize: 10.5, color: C.faint }}>货还没到仓的都在这；问完点「记录」记一句就行</span>
+            {canTrk && (
+              <>
+                <button onClick={openAskAll}
+                  title="把该问的批次按货代分组拼好，一个货代一段话，复制粘到对应的微信群"
+                  style={{ padding: "4px 11px", background: C.brand + "1a", border: `1px dashed ${C.brand}88`, borderRadius: 6, color: C.brand, fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                  ⧉ 本周问话 · {unaskedCount || inTransitBatches.length} 批 / {askGroupsOf().length} 个货代
+                </button>
+                <button onClick={openPaste}
+                  title="货代在群里回完之后，把整段回复粘进来，自动按批次号切段 + 猜结论，确认后批量入库"
+                  style={{ padding: "4px 11px", background: "transparent", border: `1px solid ${C.line}`, borderRadius: 6, color: C.sub, fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                  📋 粘贴回复
+                </button>
+              </>
+            )}
             <span onClick={() => setOnlyUnasked(v => !v)} style={{ marginLeft: "auto", fontSize: 11, color: C.brand, cursor: "pointer", fontWeight: 600 }}>
               {onlyUnasked ? "显示全部批次" : "只看在途 →"}
             </span>
@@ -3094,6 +3188,140 @@ function Shipments() {
                   style={{ padding: "8px 20px", background: C.brand, border: "none", borderRadius: 7, color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: nbBusy ? "default" : "pointer", opacity: nbBusy ? 0.6 : 1 }}>
                   {nbBusy ? "写入中…" : "确认发出这一批"}
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 本周问话（KK 2026-11-29 半自动）：按货代分组拼好，一段一个货代，复制粘到对应的群 */}
+      {askAll && (() => {
+        const groups = askGroupsOf();
+        const total = groups.reduce((a, g) => a + g.gs.length, 0);
+        return (
+          <div onClick={() => setAskAll(null)}
+            style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.62)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 125 }}>
+            <div onClick={e => e.stopPropagation()}
+              style={{ width: "min(760px, 95vw)", maxHeight: "90vh", overflow: "auto", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, boxShadow: "0 18px 50px rgba(0,0,0,.4)" }}>
+              <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "flex-start" }}>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>本周问货代 · {total} 批 / {groups.length} 个货代</div>
+                  <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
+                    按物流商自动分组，一段话一个货代。点「复制这一段」→ 粘到对应微信群 → 回车发出。
+                  </div>
+                </div>
+                <span onClick={() => setAskAll(null)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 14 }}>✕</span>
+              </div>
+              <div style={{ padding: "14px 18px" }}>
+                {groups.map((gr, gi) => (
+                  <div key={gr.prov} style={{ border: `1px solid ${C.line}`, borderRadius: 9, padding: "10px 12px", marginBottom: 12, background: C.bg }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 8 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 700, color: C.ink }}>{gr.prov}</span>
+                      <span style={{ fontSize: 10.5, color: C.faint }}>{gr.gs.length} 批</span>
+                      {gr.prov === "（未填物流商）" && (
+                        <span style={{ fontSize: 10, color: "#b07414", fontWeight: 700 }}>⚠ 这 {gr.gs.length} 批还没填物流商，先补上才知道问谁</span>
+                      )}
+                      <button onClick={() => copyTxt(gr.txt, `已复制「${gr.prov}」的 ${gr.gs.length} 批问话，去粘到对应的群`)}
+                        style={{ marginLeft: "auto", padding: "4px 12px", background: C.brand + "1a", border: `1px dashed ${C.brand}88`, borderRadius: 6, color: C.brand, fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                        ⧉ 复制这一段
+                      </button>
+                    </div>
+                    <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 11.5, lineHeight: 1.7, color: C.sub, fontFamily: "inherit", background: "transparent" }}>{gr.txt}</pre>
+                  </div>
+                ))}
+                {!groups.length && <div style={{ fontSize: 12, color: C.faint }}>当前没有在途批次，不用问。</div>}
+                <div style={{ fontSize: 10.5, color: C.faint, marginTop: 2 }}>
+                  问完货代回复后 → 点下面「粘贴回复」，整段粘进来自动入库。
+                </div>
+                <div style={{ display: "flex", gap: 10, marginTop: 14, justifyContent: "flex-end" }}>
+                  <button onClick={() => setAskAll(null)}
+                    style={{ padding: "8px 16px", background: "transparent", border: `1px solid ${C.line}`, borderRadius: 6, color: C.sub, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>关掉</button>
+                  <button onClick={() => { setAskAll(null); openPaste(); }}
+                    style={{ padding: "8px 18px", background: C.brand, border: "none", borderRadius: 6, color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>📋 粘贴货代回复 →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 粘贴货代回复（KK 2026-11-29）：整段粘进来 → 按批次号切段 → 猜结论 → 改一下批量入库 */}
+      {pasteIn && (() => {
+        const items = pasteIn.items || [];
+        const picked = items.filter(i => i.pick).length;
+        return (
+          <div onClick={() => !pasteBusy && setPasteIn(null)}
+            style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.62)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 125 }}>
+            <div onClick={e => e.stopPropagation()}
+              style={{ width: "min(760px, 95vw)", maxHeight: "90vh", overflow: "auto", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, boxShadow: "0 18px 50px rgba(0,0,0,.4)" }}>
+              <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "flex-start" }}>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>粘贴货代回复 · 自动入库</div>
+                  <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
+                    把群里货代的整段回复粘进来，系统按批次号自动切段、猜结论，你只需要改不对的那几条。
+                  </div>
+                </div>
+                <span onClick={() => !pasteBusy && setPasteIn(null)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 14 }}>✕</span>
+              </div>
+              <div style={{ padding: "14px 18px" }}>
+                <textarea value={pasteIn.raw}
+                  onChange={e => setPasteIn(p => ({ ...p, raw: e.target.value, items: [] }))}
+                  placeholder={"例：\nFBA15MRMZKLZ 还在海上，预计 12/8 到港\nFBA15MSHZR14 已到鹿堡仓，明天派送\nFBA15MW7QLYS 海关查验中，要延几天"}
+                  style={{ width: "100%", height: 128, padding: "9px 11px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 7, color: C.ink, fontSize: 12, fontFamily: "inherit", resize: "vertical", lineHeight: 1.6 }} />
+                <button onClick={() => {
+                  const its = parseReply(pasteIn.raw);
+                  if (!its.length) return alert("没识别到任何在途批次的号。\n确认粘的是货代针对「在途批次」的回复，且批次号没被改动。");
+                  setPasteIn(p => ({ ...p, items: its }));
+                }}
+                  style={{ marginTop: 10, padding: "8px 16px", background: C.brand + "1a", border: `1px dashed ${C.brand}88`, borderRadius: 6, color: C.brand, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                  🔍 识别批次（识别到 {items.length || 0} 条）
+                </button>
+
+                {!!items.length && (
+                  <div style={{ marginTop: 14 }}>
+                    {items.map((it, ii) => (
+                      <div key={it.batch} style={{ border: `1px solid ${C.line}`, borderRadius: 8, padding: "9px 11px", marginBottom: 8, background: C.bg, opacity: it.pick ? 1 : .45 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                          <input type="checkbox" checked={it.pick}
+                            onChange={e => setPasteIn(p => { const n = [...p.items]; n[ii] = { ...n[ii], pick: e.target.checked }; return { ...p, items: n }; })} />
+                          <span style={{ fontSize: 12, fontWeight: 700, color: C.ink }}>{it.batch}</span>
+                          <div style={{ marginLeft: "auto", display: "flex", gap: 5 }}>
+                            {SHIP_NODES.map(n => {
+                              const on = it.node === n;
+                              const nc = NODE_COLOR[n] || C.sub;
+                              return (
+                                <span key={n}
+                                  onClick={() => setPasteIn(p => { const arr = [...p.items]; arr[ii] = { ...arr[ii], node: n }; return { ...p, items: arr }; })}
+                                  style={{
+                                    cursor: "pointer", fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 5,
+                                    color: on ? "#fff" : nc, background: on ? nc : nc + "1a", border: `1px solid ${on ? nc : nc + "55"}`,
+                                  }}>{n}</span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <input value={it.note}
+                          onChange={e => setPasteIn(p => { const arr = [...p.items]; arr[ii] = { ...arr[ii], note: e.target.value }; return { ...p, items: arr }; })}
+                          placeholder="货代原话（可改）"
+                          style={{ width: "100%", padding: "6px 9px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 5, color: C.sub, fontSize: 11.5, fontFamily: "inherit" }} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ display: "flex", gap: 10, marginTop: 14, justifyContent: "flex-end", alignItems: "center" }}>
+                  <span style={{ fontSize: 10.5, color: C.faint, marginRight: "auto" }}>
+                    入库后按今天的日期记一次跟进，7 天内不会再提示「该问」。
+                  </span>
+                  <button onClick={() => setPasteIn(null)} disabled={pasteBusy}
+                    style={{ padding: "8px 16px", background: "transparent", border: `1px solid ${C.line}`, borderRadius: 6, color: C.sub, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>取消</button>
+                  <button onClick={savePaste} disabled={!picked || pasteBusy}
+                    style={{
+                      padding: "8px 20px", borderRadius: 6, fontSize: 12, fontWeight: 700, fontFamily: "inherit",
+                      border: "none", cursor: picked && !pasteBusy ? "pointer" : "not-allowed",
+                      background: picked && !pasteBusy ? C.brand : C.line, color: picked && !pasteBusy ? "#fff" : C.faint,
+                    }}>{pasteBusy ? "入库中…" : `确认入库 ${picked} 批`}</button>
+                </div>
               </div>
             </div>
           </div>
