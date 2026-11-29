@@ -24,3 +24,23 @@ ALTER TABLE public.ship_tracking ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS ship_tracking_all ON public.ship_tracking;
 CREATE POLICY ship_tracking_all ON public.ship_tracking
   FOR ALL USING (true) WITH CHECK (true);
+
+-- 在途批次视图（KK 2026-11-29）：前端面板和数据库用同一套口径
+-- 口径：还有行没点「↑上架」的批次 = 还在途；last_* 取该批次最近一次跟进
+CREATE OR REPLACE VIEW public.v_ship_transit AS
+SELECT s.platform, s.store, s.ship_batch,
+       max(s.ship_date) AS ship_date,
+       max(s.logistics_provider) AS logistics_provider,
+       count(*) AS rows_cnt,
+       sum(CASE WHEN COALESCE(s.listed, false) THEN 0 ELSE 1 END) AS unlisted_rows,
+       (CURRENT_DATE - max(s.ship_date)) AS transit_days,
+       t.node AS last_node, t.tracked_at AS last_track_at, t.note AS last_note,
+       (CURRENT_DATE - t.tracked_at) AS since_track_days
+FROM public.shipments s
+LEFT JOIN LATERAL (
+  SELECT node, tracked_at, note FROM public.ship_tracking k
+  WHERE k.ship_batch = s.ship_batch ORDER BY tracked_at DESC LIMIT 1
+) t ON true
+WHERE s.ship_batch IS NOT NULL
+GROUP BY s.platform, s.store, s.ship_batch, t.node, t.tracked_at, t.note
+HAVING sum(CASE WHEN COALESCE(s.listed, false) THEN 0 ELSE 1 END) > 0;

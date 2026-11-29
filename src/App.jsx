@@ -2411,7 +2411,27 @@ function Shipments() {
   const askedWeek = (g) => { const s = staleDays(g); return s != null && s <= TRACK_GAP_DAYS; };
   // 该问 = 还在途 + 没有近期记录（从没问过也算）
   const needAsk = (g) => isRealBatch(g) && !doneBatch(g) && !askedWeek(g);
-  const unaskedCount = batches.filter(needAsk).length;
+  // 全部在途 = 还有行没点「↑上架」的批次（不管几天没问）—— KK 2026-11-29：全部摆到面板上
+  const inTransit = (g) => isRealBatch(g) && !doneBatch(g);
+  const inTransitBatches = batches.filter(inTransit);
+  const unaskedCount = inTransitBatches.filter(g => !askedWeek(g)).length;
+  // 发货到现在多少天（在途天数）
+  const transitDays = (g) => {
+    const d = batchVal(g, "ship_date");
+    return d ? Math.floor((Date.now() - new Date(d).getTime()) / 86400000) : null;
+  };
+  // 现成问话：批次号 + 运单号 + 发货日，复制即可发给货代
+  const msgOf = (g) => {
+    const lm = (g.rows.find(r => r.last_mile_no) || {}).last_mile_no || "";
+    const prov = batchVal(g, "logistics_provider") || "";
+    const sd = batchVal(g, "ship_date") || "";
+    return `您好${prov ? `（${prov}）` : ""}，麻烦帮查一下这批货现在到哪了：\n批次号 ${g.key}${lm ? `\n运单号 ${lm}` : ""}${sd ? `\n发货日 ${sd}` : ""}\n有没有异常？大概什么时候能到仓？`;
+  };
+  const copyMsg = (g) => {
+    const txt = msgOf(g);
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => alert("问话已复制，粘给货代即可：\n\n" + txt));
+    else alert(txt);
+  };
   const canTrk = canEdit;
   const openTrk = (g) => {
     if (!isRealBatch(g)) return;
@@ -2439,7 +2459,7 @@ function Shipments() {
   };
 
   const shownBatches = (onlyMine ? batches.filter(isMyTodo) : batches)
-    .filter(g => !onlyUnasked || needAsk(g));
+    .filter(g => !onlyUnasked || inTransit(g));
 
   // 汇总: 各店铺发货数 + 数量合计 + 到仓成本
   const summary = useMemo(() => {
@@ -2548,17 +2568,76 @@ function Shipments() {
             </span>
           )}
           {/* 本周还没问货代的批次（KK 2026-11-29）：点一下只看这些，逐批点「在途进度」填 */}
-          <span onClick={() => setOnlyUnasked(v => !v)} title="只看该跟进的在途批次（超过 7 天没问，或从没问过）"
+          <span onClick={() => setOnlyUnasked(v => !v)} title="只看还在途的批次（陆运/海运没到仓的）；「该问」= 超过 7 天没跟进，或从没问过"
             style={{
               fontSize: 11, fontWeight: 600, cursor: "pointer", borderRadius: 6, padding: "4px 10px",
               border: `1px solid ${unaskedCount ? "#b07414" : C.line}`,
               background: onlyUnasked ? "#b0741420" : "transparent",
               color: unaskedCount ? "#b07414" : C.faint,
             }}>
-            该跟进 {unaskedCount}{onlyUnasked ? " · 只看这些" : ""}
+            在途 {inTransitBatches.length}{unaskedCount ? ` · 该问 ${unaskedCount}` : ""}{onlyUnasked ? " · 只看这些" : ""}
           </span>
         </div>
       </div>
+
+      {/* 在途清单（KK 2026-11-29）：全部在途批次常驻面板，不用点筛选也能看到「谁在路上、几天了、上次问过没」 */}
+      {inTransitBatches.length > 0 && (
+        <div style={{ background: C.panel, border: `1px solid ${unaskedCount ? "#b07414" : C.line}`, borderRadius: 10, padding: "12px 16px", marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: C.ink }}>在途 {inTransitBatches.length} 批</span>
+            <span style={{ fontSize: 11, color: unaskedCount ? "#b07414" : "#2f9e5e", fontWeight: 600 }}>
+              {unaskedCount ? `${unaskedCount} 批该问了` : "全部跟过了"}
+            </span>
+            <span style={{ fontSize: 10.5, color: C.faint }}>货还没到仓的都在这；问完点「记录」记一句就行</span>
+            <span onClick={() => setOnlyUnasked(v => !v)} style={{ marginLeft: "auto", fontSize: 11, color: C.brand, cursor: "pointer", fontWeight: 600 }}>
+              {onlyUnasked ? "显示全部批次" : "只看在途 →"}
+            </span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(292px, 1fr))", gap: 8 }}>
+            {inTransitBatches.map(g => {
+              const t = trkOf(g);
+              const st = staleDays(g);
+              const due = !askedWeek(g);
+              const days = transitDays(g);
+              const nc = t ? (NODE_COLOR[t.node] || C.sub) : C.faint;
+              return (
+                <div key={g.key} style={{
+                  border: `1px solid ${due ? "#b0741466" : C.line}`, borderRadius: 8, padding: "8px 10px",
+                  background: due ? "#b074140d" : "transparent",
+                }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.key}</span>
+                    <span style={{ fontSize: 10, color: C.faint, whiteSpace: "nowrap" }}>{batchVal(g, "logistics_provider") || "物流商空"}</span>
+                    {t && <span style={{ marginLeft: "auto", fontSize: 9.5, fontWeight: 700, color: nc, padding: "0 5px", borderRadius: 3, background: nc + "22", whiteSpace: "nowrap" }}>{t.node}</span>}
+                    {!t && <span style={{ marginLeft: "auto", fontSize: 9.5, color: "#b07414", fontWeight: 700, whiteSpace: "nowrap" }}>没问过</span>}
+                  </div>
+                  <div style={{ fontSize: 10, color: C.faint, marginTop: 3 }}>
+                    {batchVal(g, "ship_date") || "—"} 发出
+                    {days != null ? ` · 已在途 ${days} 天` : ""}
+                    {t ? ` · 上次 ${String(t.tracked_at || "").slice(5)}（${st} 天前）` : ""}
+                  </div>
+                  {t && t.note && (
+                    <div style={{ fontSize: 10, color: C.sub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={t.note}>{t.note}</div>
+                  )}
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 7 }}>
+                    <button onClick={() => copyMsg(g)}
+                      style={{ padding: "3px 9px", background: C.brand + "1a", border: `1px dashed ${C.brand}77`, borderRadius: 5, color: C.brand, fontSize: 10.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                      ⧉ 复制问话
+                    </button>
+                    {canTrk && (
+                      <button onClick={() => openTrk(g)}
+                        style={{ padding: "3px 9px", background: "transparent", border: `1px solid ${C.line}`, borderRadius: 5, color: C.sub, fontSize: 10.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                        记录
+                      </button>
+                    )}
+                    {due && <span style={{ marginLeft: "auto", fontSize: 10, color: "#b07414", fontWeight: 700 }}>该问了</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 汇总: 各店铺 */}
       {Object.keys(summary).length ? (
