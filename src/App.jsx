@@ -140,14 +140,12 @@ const PLATFORMS = [
 const PLATFORM_LABEL = Object.fromEntries(PLATFORMS.map(p => [p.key, p.label]));
 // 发货分配标签用的短名（表格里一行能塞下 3 个平台）
 const PLAT_SHORT = { amazon: "amz", cdiscount: "CD", manomano: "Mano" };
-// 在途节点（KK 2026-11-29）：发货后每周问一次货代「货到哪了」，问到哪一步就点哪里。
-// 一个批次一周一条记录 → 既看得出「这周问了没」，也看得出「上周到这周有没有往前走」。
-// 只填到「派送中」；「已入仓」由填写人自行判断（平台入库/上架即可视为入仓）。
-const SHIP_NODES = ["已提货", "已起运", "到口岸", "清关中", "已放行", "派送中", "已入仓"];
-const NODE_COLOR = {
-  "已提货": "#8b97a3", "已起运": "#4a86c8", "到口岸": "#4db6a4", "清关中": "#b07414",
-  "已放行": "#3f9d8a", "派送中": "#7a6ad0", "已入仓": "#2f9e5e",
-};
+// 在途跟进（KK 2026-11-29 定版）：不细分节点，只回答一句话 —— 这批货在路上正常吗？
+// 一问一答都留痕，一周一条；系统每周自动把「该问的批次」摆出来，人只管问 + 点一下。
+const SHIP_NODES = ["正常在途", "未回复·要催", "异常"];
+const NODE_COLOR = { "正常在途": "#2f9e5e", "未回复·要催": "#b07414", "异常": "#b8433a" };
+// 超过这个天数没跟进 = 该问了（一周 7 天，留 1 天缓冲）
+const TRACK_GAP_DAYS = 7;
 // 平台 → 账号(店铺) 口径：与订单记录页完全一致 — KK 2026-11-26
 const PLAT_ACCOUNTS = { amazon: OPS_FIXED_STORES, cdiscount: ["梦想"], manomano: ["飞鸟"] };
 // 采购单不分平台（KK 2026-11-28）：一张采购单只记「买了什么、多少、给哪个店」，
@@ -2058,8 +2056,8 @@ function Shipments() {
     { k: "ship_date", l: "发货日期", w: 85, t: "batch", ty: "text" },
     { k: "ship_warehouse", l: "发货仓库", w: 110, t: "batch", ty: "text" },
     { k: "ship_batch", l: "发货批次", w: 120, t: "batch", ty: "text" },
-    // 在途进度（KK 2026-11-29）：批次级，一批一个进度；每周问一次货代，点这里填「到哪了」
-    { k: "track_node", l: "在途进度", w: 150, t: "batch", ty: "text" },
+    // 在途跟进（KK 2026-11-29）：批次级一格；每周问一次货代，点这里记「正常 / 没回 / 异常」
+    { k: "track_node", l: "在途跟进", w: 140, t: "batch", ty: "text" },
     { k: "review", l: "复核", w: 136, t: "batch", ty: "text" },   // 批次级: 复核状态 / 双人确认入口 (KK 2026-09-18)
     { k: "product_name", l: "名称", w: 130, t: "row" },
     // 采购链路（KK 2026-11-28）：行上自动带出来源采购单的采购日/付款日，不用手填
@@ -2398,40 +2396,38 @@ function Shipments() {
   };
   const myTodoCount = batches.filter(isMyTodo).length;
   const [onlyMine, setOnlyMine] = useState(false);
-  // 在途进度（KK 2026-11-29）：一个批次一周问一次货代。
-  // 本口径只做一件事 —— 提醒「这周还没问」和「问了但一周没动」，不碰发货本身的账。
-  const weekStartStr = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));   // 本周一
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  })();
+  // 在途跟进（KK 2026-11-29）：一个批次一周问一次货代，只记「正常 / 没回 / 异常」。
+  // 系统只干一件事 —— 把「超过 7 天没跟进的在途批次」自动摆到最前面，人只管问 + 点一下。
   const isRealBatch = (g) => !!g && !String(g.key).startsWith("__single_");
   const trkHist = (g) => (isRealBatch(g) ? (track[g.key] || []) : []);
   const trkOf = (g) => trkHist(g)[0] || null;
-  const askedWeek = (g) => { const t = trkOf(g); return !!t && String(t.tracked_at || "") >= weekStartStr; };
   const staleDays = (g) => {
     const t = trkOf(g);
     return t && t.tracked_at ? Math.floor((Date.now() - new Date(t.tracked_at).getTime()) / 86400000) : null;
   };
-  const unaskedCount = batches.filter(g => isRealBatch(g) && !doneBatch(g) && !askedWeek(g)).length;
-  // 整批都点过「已上架」= 货已到仓，不用再问货代（避免把两年前的批次也翻出来催）
-  function doneBatch(g) {
-    const t = trkOf(g);
-    if (t && t.node === "已入仓") return true;
-    return !!g && g.rows.length > 0 && g.rows.every(r => r.listed);
-  }
+  // 货已到仓（整批都点过「↑上架」）→ 不用再问
+  const doneBatch = (g) => !!g && g.rows.length > 0 && g.rows.every(r => r.listed);
+  // 已跟进 = 最近 TRACK_GAP_DAYS 天内有记录
+  const askedWeek = (g) => { const s = staleDays(g); return s != null && s <= TRACK_GAP_DAYS; };
+  // 该问 = 还在途 + 没有近期记录（从没问过也算）
+  const needAsk = (g) => isRealBatch(g) && !doneBatch(g) && !askedWeek(g);
+  const unaskedCount = batches.filter(needAsk).length;
   const canTrk = canEdit;
   const openTrk = (g) => {
     if (!isRealBatch(g)) return;
     const t = trkOf(g);
     setTrkAsk({
-      batch: g.key, node: t ? t.node : "", eta: t && t.eta ? String(t.eta) : "",
-      note: "", date: TODAY_S, hist: trkHist(g).slice(0, 5),
+      batch: g.key, node: t ? t.node : "", eta: "", note: "",
+      date: TODAY_S, hist: trkHist(g).slice(0, 5),
+      prov: batchVal(g, "logistics_provider") || "",
+      shipDate: batchVal(g, "ship_date") || "",
+      lm: g.rows.find(r => r.last_mile_no) ? g.rows.find(r => r.last_mile_no).last_mile_no : "",
     });
   };
+  const trkMsg = (a) => `您好，麻烦帮查一下这批货现在到哪了：\n批次号 ${a.batch}${a.lm ? `\n运单号 ${a.lm}` : ""}${a.shipDate ? `\n发货日 ${a.shipDate}` : ""}\n有没有异常？大概什么时候能到仓？`;
   const saveTrk = async () => {
     const a = trkAsk;
-    if (!a.node) return alert("先选一个节点：货现在到哪一步了");
+    if (!a.node) return alert("先点一下：正常 / 未回复 / 异常");
     const { data, error } = await supabase.from("ship_tracking").insert({
       ship_batch: a.batch, platform: platView, node: a.node,
       eta: a.eta || null, note: String(a.note || "").trim() || null,
@@ -2443,7 +2439,7 @@ function Shipments() {
   };
 
   const shownBatches = (onlyMine ? batches.filter(isMyTodo) : batches)
-    .filter(g => !onlyUnasked || (isRealBatch(g) && !doneBatch(g) && !askedWeek(g)));
+    .filter(g => !onlyUnasked || needAsk(g));
 
   // 汇总: 各店铺发货数 + 数量合计 + 到仓成本
   const summary = useMemo(() => {
@@ -2552,14 +2548,14 @@ function Shipments() {
             </span>
           )}
           {/* 本周还没问货代的批次（KK 2026-11-29）：点一下只看这些，逐批点「在途进度」填 */}
-          <span onClick={() => setOnlyUnasked(v => !v)} title="只看本周还没问过货代的批次（每周问一次）"
+          <span onClick={() => setOnlyUnasked(v => !v)} title="只看该跟进的在途批次（超过 7 天没问，或从没问过）"
             style={{
               fontSize: 11, fontWeight: 600, cursor: "pointer", borderRadius: 6, padding: "4px 10px",
               border: `1px solid ${unaskedCount ? "#b07414" : C.line}`,
               background: onlyUnasked ? "#b0741420" : "transparent",
               color: unaskedCount ? "#b07414" : C.faint,
             }}>
-            本周待问 {unaskedCount}{onlyUnasked ? " · 只看这些" : ""}
+            该跟进 {unaskedCount}{onlyUnasked ? " · 只看这些" : ""}
           </span>
         </div>
       </div>
@@ -2658,7 +2654,7 @@ function Shipments() {
                 }}>
                   {/* 批次级列: 跨整批 */}
                   {BATCH_COLS.map(c => {
-                    // 在途进度列（KK 2026-11-29）：批次级一行一格，点开填「到哪了」
+                    // 在途跟进列（KK 2026-11-29）：批次级一格，点开记一次「正常 / 没回 / 异常」
                     if (c.k === "track_node") {
                       const t = trkOf(g);
                       const asked = askedWeek(g);
@@ -2666,16 +2662,17 @@ function Shipments() {
                       const stale = staleDays(g);
                       const nc = t ? (NODE_COLOR[t.node] || C.sub) : C.faint;
                       const clickable = canTrk && isRealBatch(g);
+                      const due = needAsk(g);
                       return (
                         <div key={c.k}
                           onClick={e => { e.stopPropagation(); if (clickable) openTrk(g); }}
-                          title={clickable ? "每周问一次货代，问到哪一步就点这里选节点（可选预计到仓 + 备注）" : (isRealBatch(g) ? "" : "没有批次号的行不记进度")}
+                          title={clickable ? "每周问一次货代，回来点一下：正常 / 未回复 / 异常（可附货代原话）" : (isRealBatch(g) ? "" : "没有批次号的行不记跟进")}
                           style={{
                             gridColumn: colIdx(c.k), gridRow: `span ${N}`, padding: "6px 8px",
                             borderRight: `1px solid ${C.line}`, display: "flex", flexDirection: "column",
                             gap: 3, justifyContent: "center", alignItems: "flex-start",
                             cursor: clickable ? "pointer" : "default",
-                            background: !t ? (done ? "transparent" : "#b0741410") : (asked ? "transparent" : "#b0741418"),
+                            background: due ? "#b0741418" : "transparent",
                           }}>
                           {t ? (
                             <>
@@ -2683,20 +2680,20 @@ function Shipments() {
                                 fontSize: 10.5, fontWeight: 700, padding: "1px 7px", borderRadius: 4,
                                 color: nc, background: nc + "22", border: `1px solid ${nc}66`, whiteSpace: "nowrap",
                               }}>{t.node}</span>
-                              <span style={{ fontSize: 9.5, color: stale != null && stale > 7 ? "#b8433a" : C.faint, whiteSpace: "nowrap" }}>
-                                {String(t.tracked_at || "").slice(5)} 更新
-                                {stale != null ? ` · 停滞 ${stale} 天` : ""}
+                              <span style={{ fontSize: 9.5, color: stale > TRACK_GAP_DAYS ? "#b8433a" : C.faint, whiteSpace: "nowrap" }}>
+                                {String(t.tracked_at || "").slice(5)} 跟进 · {stale} 天前
                               </span>
-                              {t.eta && <span style={{ fontSize: 9.5, color: C.brand, whiteSpace: "nowrap" }}>ETA {String(t.eta).slice(5)}</span>}
                               {t.note && <span style={{ fontSize: 9, color: C.faint, maxWidth: 134, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={t.note}>{t.note}</span>}
                             </>
                           ) : (
                             <span style={{ fontSize: 10.5, color: done ? "#2f9e5e" : (clickable ? C.brand : C.faint), fontWeight: clickable && !done ? 600 : 400, whiteSpace: "nowrap" }}>
-                              {done ? "✓ 已到仓" : (clickable ? "＋ 填进度" : "未问")}
+                              {done ? "✓ 已到仓" : (clickable ? "＋ 记一次跟进" : "未问")}
                             </span>
                           )}
-                          {isRealBatch(g) && !asked && !done && (
-                            <span style={{ fontSize: 9, color: "#b07414", fontWeight: 700, whiteSpace: "nowrap" }}>本周未问</span>
+                          {due && (
+                            <span style={{ fontSize: 9, color: "#b07414", fontWeight: 700, whiteSpace: "nowrap" }}>
+                              {t ? "该问了" : "没问过"}
+                            </span>
                           )}
                         </div>
                       );
@@ -3032,15 +3029,26 @@ function Shipments() {
             style={{ width: "min(620px, 94vw)", maxHeight: "90vh", overflow: "auto", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, boxShadow: "0 18px 50px rgba(0,0,0,.4)" }}>
             <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "flex-start" }}>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>在途进度 · 这批货到哪了</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>在途跟进 · 这批货在路上正常吗</div>
                 <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
-                  批次 <b style={{ color: C.sub }}>{trkAsk.batch}</b> · 每周问一次货代，问到哪一步就点一下；不填节点则不写入
+                  批次 <b style={{ color: C.sub }}>{trkAsk.batch}</b>
+                  {trkAsk.prov ? ` · ${trkAsk.prov}` : ""}
+                  {trkAsk.shipDate ? ` · ${trkAsk.shipDate} 发出` : ""}
+                  {" · "}问完点一下结论就行
                 </div>
               </div>
               <span onClick={() => setTrkAsk(null)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 14 }}>✕</span>
             </div>
             <div style={{ padding: "14px 18px" }}>
-              <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>当前节点</div>
+              <button onClick={() => {
+                const txt = trkMsg(trkAsk);
+                if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => alert("问话已复制，去微信/企微粘给货代即可：\n\n" + txt));
+                else alert(txt);
+              }}
+                style={{ width: "100%", padding: "9px 12px", marginBottom: 14, background: C.brand + "1a", border: `1px dashed ${C.brand}88`, borderRadius: 7, color: C.brand, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                ⧉ 复制问话（批次号 + 运单号 + 发货日，直接发给货代）
+              </button>
+              <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>问完的结论</div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 14 }}>
                 {SHIP_NODES.map(n => {
                   const on = trkAsk.node === n;
@@ -3048,7 +3056,7 @@ function Shipments() {
                   return (
                     <span key={n} onClick={() => setTrkAsk(a => ({ ...a, node: n }))}
                       style={{
-                        cursor: "pointer", fontSize: 12, fontWeight: 700, padding: "6px 13px", borderRadius: 7,
+                        cursor: "pointer", fontSize: 12, fontWeight: 700, padding: "7px 16px", borderRadius: 7,
                         color: on ? "#fff" : nc, background: on ? nc : nc + "1a",
                         border: `1px solid ${on ? nc : nc + "55"}`,
                       }}>{n}</span>
@@ -3057,21 +3065,16 @@ function Shipments() {
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
                 <div>
-                  <div style={{ fontSize: 10.5, color: C.sub, marginBottom: 3 }}>询问日期（默认今天）</div>
+                  <div style={{ fontSize: 10.5, color: C.sub, marginBottom: 3 }}>跟进日期（默认今天）</div>
                   <input type="date" value={trkAsk.date} onChange={e => setTrkAsk(a => ({ ...a, date: e.target.value }))}
                     style={{ width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, fontFamily: "inherit" }} />
                 </div>
                 <div>
-                  <div style={{ fontSize: 10.5, color: C.sub, marginBottom: 3 }}>预计到仓（货代说才填）</div>
-                  <input type="date" value={trkAsk.eta} onChange={e => setTrkAsk(a => ({ ...a, eta: e.target.value }))}
+                  <div style={{ fontSize: 10.5, color: C.sub, marginBottom: 3 }}>货代原话（选填，一句话）</div>
+                  <input value={trkAsk.note} onChange={e => setTrkAsk(a => ({ ...a, note: e.target.value }))}
+                    placeholder="例：还在海上，预计 12/8 到仓"
                     style={{ width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, fontFamily: "inherit" }} />
                 </div>
-              </div>
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ fontSize: 10.5, color: C.sub, marginBottom: 3 }}>备注（货代原话，一句就行）</div>
-                <input value={trkAsk.note} onChange={e => setTrkAsk(a => ({ ...a, note: e.target.value }))}
-                  placeholder="例：10/8 到马拉舍维奇，正在换装，估计 20 号到仓"
-                  style={{ width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, fontFamily: "inherit" }} />
               </div>
               {!!(trkAsk.hist || []).length && (
                 <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: 10 }}>
