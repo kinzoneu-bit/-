@@ -1835,7 +1835,8 @@ function Shipments() {
     if (myStores) q = q.in("store", myStores);
     if (filterStore) q = q.eq("store", filterStore);
     if (filterBatch.length) q = q.in("ship_batch", filterBatch);
-    const { data, error } = await q.order("ship_date", { ascending: true }).limit(2000);
+    // 倒序：越新的发货越靠前（KK 2026-11-30）
+    const { data, error } = await q.order("ship_date", { ascending: false }).limit(2000);
     if (error) { alert("读取失败(请先建表 shipments): " + error.message); return; }
     setRows(data || []);
     // 下拉选项每次都按当前平台重算 —— 切平台后店铺/批次列表必须跟着变
@@ -2093,9 +2094,14 @@ function Shipments() {
 
   // 批次分组 (ship_batch 为空则继承上一个非空批次; 完全没有批次的单行独立成组)
   const batches = useMemo(() => {
+    // 先按发货日升序分组（保证「无批次的单行」能归到上一批），最后整体倒序 → 最新的批次在最前面
+    const asc = [...rows].sort((a, b) => {
+      const d = String(a.ship_date || "").localeCompare(String(b.ship_date || ""));
+      return d !== 0 ? d : String(a.id || "").localeCompare(String(b.id || ""));
+    });
     const list = [], map = {};
     let lastBatch = null;
-    rows.forEach(r => {
+    asc.forEach(r => {
       let key;
       if (r.ship_batch) { lastBatch = r.ship_batch; key = r.ship_batch; }
       else key = lastBatch || `__single_${r.id}`;
@@ -2106,7 +2112,7 @@ function Shipments() {
       g.color = BATCH_PALETTE[i % BATCH_PALETTE.length];
       g.total = g.rows.reduce((s, r) => s + Number(r.goods_value || 0), 0);   // 总值 = Σ货值
     });
-    return list;
+    return list.reverse();
   }, [rows]);
 
   // 批次级字段取整批第一个非空值
