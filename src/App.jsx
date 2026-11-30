@@ -3897,7 +3897,7 @@ function InventoryStats() {
     [rows, platView]
   );
   const load = () => {
-    let q = supabase.from("inventory").select("*").eq("platform", platView).order("ship_date", { ascending: true });
+    let q = supabase.from("inventory").select("*").eq("platform", platView).order("ship_date", { ascending: false });
     if (myStores) q = q.in("store", myStores);
     if (filterStore) q = q.eq("store", filterStore);
     q.then(({ data, error }) => {
@@ -4181,13 +4181,18 @@ function InventoryStats() {
   const GRID_INV = (canEditInv ? W_INV : W_INV.slice(0, W_INV.length - 1)).map(w => `${w}px`).join(" ");
   const colIdxInv = (k) => COLS.findIndex(c => c.k === k) + 1;
   const invBatches = useMemo(() => {
+    // 先按发货日升序分组（保证「无批次的单行」能归到上一批），最后整体倒序 → 最新批次在最前面
+    const ascRows = [...view].sort((a, b) => {
+      const d = String(a.ship_date || "").localeCompare(String(b.ship_date || ""));
+      return d !== 0 ? d : String(a.id || "").localeCompare(String(b.id || ""));
+    });
     // 非亚马逊平台没有发货批次概念, 整表一块即可 (否则每行一个彩块, 视觉灾难)
     if (platView !== "amazon") {
-      return view.length ? [{ key: `__${platView}__`, rows: view, color: C.line }] : [];
+      return ascRows.length ? [{ key: `__${platView}__`, rows: [...ascRows].reverse(), color: C.line }] : [];
     }
     const list = [], map = {};
     let lastBatch = null;
-    view.forEach(r => {
+    ascRows.forEach(r => {
       let key;
       if (r.ship_batch) { lastBatch = r.ship_batch; key = r.ship_batch; }
       else key = lastBatch || `__single_${r.id}`;
@@ -4195,7 +4200,7 @@ function InventoryStats() {
       map[key].rows.push(r);
     });
     list.forEach((g, i) => { g.color = BATCH_PALETTE[i % BATCH_PALETTE.length]; });
-    return list;
+    return list.reverse();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, filterPlatform]);
   return (
