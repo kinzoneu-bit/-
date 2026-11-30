@@ -9323,10 +9323,16 @@ function StoreMonthly() {
     // 只统计运维费用页面定义的标准类别 —— 历史遗留的变体类别名不计入, 防虚增 (KK 2026-09-19)
     // CD 自 2026-11-28 起按 CD 账单 8 类归集口径记账（店铺月租/平台佣金/平台服务费/配送履约费/仓储/广告/生产者延伸费/其他），需按行所属平台取对应类目表；
     // 亚马逊 / ManoMano 仍走 OPS_CATS，口径不变
-    const catOK = (r) => (r.platform === "cdiscount" ? OPS_CATS_CD : OPS_CATS).includes(r.category);
+    // CD 口径（KK 2026-11-30 定版）：月度核算的「收入」直接取订单毛利合计，
+    //   而毛利里已经扣过佣金 / 配送履约 / 生产者延伸费三项 → 运维费用里这三类只用于账单核对，
+    //   不能再进成本，否则重复扣两遍。剩下真正要扣的是「店铺月租 + 仓储 + 广告 + 兜底」。
+    const catOK = (r) => (r.platform === "cdiscount"
+      ? OPS_CATS_CD.includes(r.category) && !OPS_CD_ORDER_CATS.includes(r.category)
+      : OPS_CATS.includes(r.category));
     const eur = opsRows.filter(r => r.store === store && catOK(r) && !Object.prototype.hasOwnProperty.call(OPS_MONTHLY_CATS, r.category))
       .reduce((s, x) => s + Number(x.amount || 0), 0);
-    const fixed = Object.entries(OPS_MONTHLY_CATS).reduce((s, [cat, def]) => {
+    // 月固定 ¥ 项（网络IP）是亚马逊六店的固定开支，CD / Mano 不适用，不能默认加 88
+    const fixed = PLAT !== "amazon" ? 0 : Object.entries(OPS_MONTHLY_CATS).reduce((s, [cat, def]) => {
       const rs = opsRows.filter(r => r.store === store && r.category === cat && r.site === OPS_MONTHLY_SITE);
       return s + (rs.length ? rs.reduce((a, x) => a + Number(x.amount || 0), 0) : def);
     }, 0);
