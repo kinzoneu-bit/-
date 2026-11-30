@@ -9267,11 +9267,11 @@ function StoreMonthly() {
   const shareOn = PLAT === "amazon" && SHARE_GROUP.every(s => STORES.includes(s));
   const GRID = `220px repeat(${Math.max(STORES.length, 1)}, minmax(150px, 1fr))`;
   const isCD = PLAT === "cdiscount";
-  // ★ 敏感行：人工 / 场地 / 办公室费用明细 / 净利润 —— 只有 admin(KK) 可见
-  //   KK 2026-11-30 定：这三块是公司级成本与最终净利，不向运营/采购/财务开放；
-  //   其他人看到的表格止于「店铺利润」。amz / CD / Mano 三个平台同一套规则。
+  // ★ 敏感行：人工 / 场地 / 办公室费用明细 / 净利润 —— 只有 admin(KK) 与 黄丹(采购) 可见
+  //   KK 2026-11-30 定：黄丹放开（她本来就只有飞鸟/野趣/屿阔三家, 天然只看到三家版本）；
+  //   夏蕾 / 诗琪 / 泺伊 看不到，表格止于「店铺利润」。amz / CD / Mano 三个平台同一套规则。
   const SENSITIVE_ROWS = ["人工", "场地", "其他", "净利润"];
-  const canSeeSensitive = role === "admin";
+  const canSeeSensitive = role === "admin" || role === "cd_procurement";
   // CD 走三段式科目表（订单贡献毛利 / 平台费用差额 / ...），amz + Mano 走原表 — KK 2026-11-30
   const ROWS_ALL = isCD ? ROWS_CD : ROWS_AMZ;
   const ROWS = canSeeSensitive ? ROWS_ALL : ROWS_ALL.filter(r => !SENSITIVE_ROWS.includes(r.k));
@@ -9311,7 +9311,7 @@ function StoreMonthly() {
     Promise.all([
       scoped(supabase.from("opsfee_monthly").select("*").eq("month", month)),
       scoped(supabase.from("store_monthly_costs").select("*").eq("month", month), true),
-      // 办公室费用明细 = 公司级敏感数据：非 admin 根本不请求（RLS 也挡），页面不出现该行
+      // 办公室费用明细 = 公司级数据：只有 admin / 黄丹 需要（其余连请求都不发，RLS 也挡）
       canSeeSensitive
         ? supabase.from("office_expense").select("amount,region").gte("exp_date", offStart).lt("exp_date", offEnd)
         : Promise.resolve({ data: [], error: null }),
@@ -9349,7 +9349,7 @@ function StoreMonthly() {
   useEffect(() => {
     let alive = true;
     setHrLabor(null);
-    // 人工是敏感行（只 admin 可见）→ 其他人不调这个接口，避免数字白下发到浏览器
+    // 人工属敏感行（admin / 黄丹 可见）→ 其余角色不调这个接口，避免数字白下发到浏览器
     if (!canSeeSensitive) return () => { alive = false; };
     supabase.rpc("hr_labor_cost", { p_period: month.slice(0, 7) }).then(({ data, error }) => {
       if (!alive) return;

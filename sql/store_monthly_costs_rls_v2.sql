@@ -2,7 +2,7 @@
 -- 店铺月度核算 · 权限最终态 (KK 2026-11-30 定，已在生产生效)
 --
 --   能进「月度核算」页面 = admin + fr(泺伊) + cd_procurement(黄丹) + finance(夏蕾) + cd_promotion(诗琪)
---   能看「人工 / 场地 / 办公室费用明细 / 净利润」= 只有 admin
+--   能看「人工 / 场地 / 办公室费用明细 / 净利润」= admin + 黄丹(cd_procurement，只见三家)
 --   能改任何一格 = 只有 admin（其余角色一律只读）
 --   黄丹(采购)店铺范围仍限 飞鸟 / 野趣 / 屿阔
 --
@@ -33,7 +33,7 @@ CREATE POLICY smc_read_shop ON public.store_monthly_costs
       item NOT IN ('人工','场地','其他','净利润')
       OR EXISTS (
         SELECT 1 FROM public.user_profiles up2
-        WHERE up2.user_id = auth.uid() AND up2.role = 'admin'
+        WHERE up2.user_id = auth.uid() AND up2.role IN ('admin','cd_procurement')
       )
     )
   );
@@ -59,7 +59,7 @@ CREATE POLICY sc_smc_store ON public.store_monthly_costs
     AND (
       item NOT IN ('人工','场地','其他','净利润')
       OR EXISTS (SELECT 1 FROM public.user_profiles up
-                 WHERE up.user_id = auth.uid() AND up.role = 'admin')
+                 WHERE up.user_id = auth.uid() AND up.role IN ('admin','cd_procurement'))
     )
   )
   WITH CHECK (
@@ -67,7 +67,7 @@ CREATE POLICY sc_smc_store ON public.store_monthly_costs
     AND (
       item NOT IN ('人工','场地','其他','净利润')
       OR EXISTS (SELECT 1 FROM public.user_profiles up
-                 WHERE up.user_id = auth.uid() AND up.role = 'admin')
+                 WHERE up.user_id = auth.uid() AND up.role IN ('admin','cd_procurement'))
     )
   );
 
