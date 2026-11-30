@@ -9560,7 +9560,11 @@ function StoreMonthly() {
               <div style={{ ...th, textAlign: "left" }}>{month.slice(0, 7)} · 项目 (¥)</div>
               {STORES.map(s => (
                 <div key={s} style={{ ...th, ...(shareOn && SHARE_GROUP.includes(s) ? { background: "#2a4a78" } : {}) }}
-                  title={shareOn && SHARE_GROUP.includes(s) ? `${SHARE_GROUP.join(" / ")} 三家: 人工/场地 共享(只扣一次), 办公室费用明细 = 当月明细页合计, 净利润按三家合计` : `${PLAT_SHORT[PLAT]} 平台 · ${s}`}>
+                  title={shareOn && SHARE_GROUP.includes(s)
+                    ? (canSeeSensitive
+                        ? `${SHARE_GROUP.join(" / ")} 三家: 人工/场地 共享(只扣一次), 办公室费用明细 = 当月明细页合计, 净利润按三家合计`
+                        : `${SHARE_GROUP.join(" / ")} 三家 · 店铺利润各自计算`)
+                    : `${PLAT_SHORT[PLAT]} 平台 · ${s}`}>
                   <div>{s}</div>
                   <div style={{ fontSize: 9.5, fontWeight: 500, color: "#9fb8d4", marginTop: 1 }}>{PLAT_SHORT[PLAT]}</div>
                 </div>
