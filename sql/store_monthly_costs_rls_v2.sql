@@ -29,6 +29,7 @@ CREATE POLICY smc_read_shop ON public.store_monthly_costs
       WHERE up.user_id = auth.uid()
         AND up.role IN ('admin','fr','cd_procurement','finance','cd_promotion')
     )
+    AND ((NOT is_cd_procurement()) OR (store = ANY (ARRAY['飞鸟','野趣','屿阔','__shared__'])))
     AND (
       item NOT IN ('人工','场地','其他','净利润')
       OR EXISTS (
