@@ -9179,6 +9179,9 @@ function StoreMonthly() {
   const PWD = "852963";
 
   const [month, setMonth] = useState(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-01`);
+  // 平台切换（KK 2026-11-30）：amz / CD / Mano 一次看一个平台。
+  // 必须分平台 —— ManoMano 的店也叫「飞鸟」，和亚马逊飞鸟同名，混在一列会把两个平台的钱加在一起。
+  const [plat, setPlat] = useState("amazon");
   // 汇率按「月」各自记录 (表 fx_rates) 且改动需密码: 见 <RateField />
   const [rate, setRate] = useState(8.0);
   const [opsRows, setOpsRows] = useState([]);       // 店铺运维费用 (当月)
@@ -9189,10 +9192,12 @@ function StoreMonthly() {
   const [loaded, setLoaded] = useState(false);
   const [role, setRole] = useState(null);
   const [roleReady, setRoleReady] = useState(false);   // 角色未取回前不渲染表格, 防止越权店铺闪现
-  // 可见店铺 (按角色收窄) + 三店共享开关 + 表格模板
-  const STORES = (role && ROLE_STORES[role]) || ALL_STORES;
-  const shareOn = SHARE_GROUP.every(s => STORES.includes(s));
-  const GRID = `220px repeat(${STORES.length}, 1fr)`;
+  // 可见店铺 (按角色收窄) + 平台切换 + 三店共享开关 + 表格模板
+  const lockedPlat = !!(role && ROLE_STORES[role]);        // 黄丹(采购)只有三家亚马逊, 锁死 amazon
+  const PLAT = lockedPlat ? "amazon" : plat;
+  const STORES = (role && ROLE_STORES[role]) || PLAT_ACCOUNTS[PLAT] || ALL_STORES;
+  const shareOn = PLAT === "amazon" && SHARE_GROUP.every(s => STORES.includes(s));
+  const GRID = `220px repeat(${Math.max(STORES.length, 1)}, minmax(150px, 1fr))`;
   const [drafts, setDrafts] = useState({});
   const [pendingMap, setPendingMap] = useState({});
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -9219,7 +9224,12 @@ function StoreMonthly() {
     const offEnd = `${mm === 12 ? yy + 1 : yy}-${String(mm === 12 ? 1 : mm + 1).padStart(2, "0")}-01`;
     // 数据按角色收窄: 黄丹(采购)只取三家的行 (store_monthly_costs 还需带上共享键 __shared__) — KK 2026-09-18
     const sc = (role && ROLE_STORES[role]) || null;
-    const scoped = (q, withShared) => sc ? q.in("store", withShared ? [...sc, SHARE_STORE] : sc) : q;
+    // 按平台过滤（KK 2026-11-30）：opsfee_monthly / store_monthly_costs / store_other_expense 都带 platform 列
+    // 历史数据在加列时已默认归 amazon，所以切到 CD / Mano 不会看到亚马逊的数
+    const scoped = (q, withShared) => {
+      const qq = q.eq("platform", PLAT);
+      return sc ? qq.in("store", withShared ? [...sc, SHARE_STORE] : sc) : qq;
+    };
     Promise.all([
       scoped(supabase.from("opsfee_monthly").select("*").eq("month", month)),
       scoped(supabase.from("store_monthly_costs").select("*").eq("month", month), true),
@@ -9243,7 +9253,7 @@ function StoreMonthly() {
       }
     });
   };
-  useEffect(() => { if (role !== null) load(); }, [month, role]);
+  useEffect(() => { if (role !== null) load(); }, [month, role, PLAT]);
 
   // 「人工」= 直接取人力系统的当月总人力成本 (public.hr_labor_cost, 口径 = 人力面板底部「总人力成本」)
   //   取不到数(函数还没建 / 没权限) → 退回库里旧值, 前端一律只读, 谁都不能手填 — KK 2026-09-27
@@ -9288,7 +9298,12 @@ function StoreMonthly() {
   };
   const manNum = (store, item) => { const v = manVal(store, item); return v === null ? 0 : v; };
   const shopProfit = (store) => manNum(store, "收入") - opsCost(store) - storeOtherTotal(store);
-  const netOf = (store) => shopProfit(store) - manNum(store, "人工") - manNum(store, "场地") - (SHARE_GROUP.includes(store) && shareOn ? 0 : manNum(store, "其他"));
+  // 办公室费用是公司级 → 只在 amz 平台扣一次；CD / Mano 的净利润 = 店铺利润 − 人工 − 场地（KK 2026-11-30）
+  const netOf = (store) => {
+    const otherDeduct = PLAT !== "amazon" ? 0
+      : (SHARE_GROUP.includes(store) && shareOn ? 0 : manNum(store, "其他"));
+    return shopProfit(store) - manNum(store, "人工") - manNum(store, "场地") - otherDeduct;
+  };
   // 三家共享「人工」= 人力系统当月总人力成本 (锁定只读); 取不到数时退回库里旧值, 再退回 0 — KK 2026-09-27
   const laborShared = () => (hrLabor !== null ? hrLabor : manNum(SHARE_STORE, "人工"));
   // 三家共享「场地」= 可手填; 没单独录过的月份按默认 ¥3,800 计 (历史月份金额因此一分不变) — KK 2026-09-27 放开
@@ -9314,7 +9329,7 @@ function StoreMonthly() {
     if (isNaN(amount)) { alert("金额必须是数字"); setDraft(store, item, oldV ? String(oldV) : ""); return; }
     if (existing && oldV === amount) { clearDraft(store, item); dropPending([key]); return; }
     if (!existing && raw.trim() === "") { clearDraft(store, item); dropPending([key]); return; }
-    setPendingMap(p => ({ ...p, [key]: { key, store, item, amount, oldV, existingId: existing ? existing.id : null, month } }));
+    setPendingMap(p => ({ ...p, [key]: { key, store, item, amount, oldV, existingId: existing ? existing.id : null, month, platform: PLAT } }));
   };
   const writeAll = async () => {
     const list = Object.values(pendingMap);
@@ -9327,7 +9342,7 @@ function StoreMonthly() {
         if (error) { errMsg = error.message; continue; }
       } else {
         const { data, error } = await supabase.from("store_monthly_costs")
-          .insert({ month: it.month || month, store: it.store, item: it.item, amount: it.amount }).select().single();
+          .insert({ month: it.month || month, store: it.store, item: it.item, amount: it.amount, platform: it.platform || PLAT }).select().single();
         if (error) { errMsg = error.message; continue; }
         if (data) added.push(data);
       }
@@ -9363,12 +9378,37 @@ function StoreMonthly() {
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
         <div>
-          <div style={{ fontSize: 14, fontWeight: 700 }}>店铺月度核算</div>
+          <div style={{ fontSize: 14, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+            店铺月度核算
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: C.brand, border: `1px solid ${C.brand}77`, background: C.brand + "18", borderRadius: 4, padding: "1px 6px" }}>
+              {PLAT_SHORT[PLAT] || PLAT}
+            </span>
+          </div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
             每月独立一张 · 单位：人民币 ¥ · 店铺利润 = 收入−各项成本−店铺其他费用 · 净利润 = 店铺利润−人工−场地−办公室费用明细 · {month.slice(0, 7)} 办公室费用明细汇总 ¥{officeTotal.toFixed(2)} {officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}
           </div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
+          {!lockedPlat && (
+            <>
+              <span style={{ fontSize: 12, color: C.sub }}>平台:</span>
+              <div style={{ display: "flex", gap: 3, padding: 3, background: C.bg, border: `1px solid ${C.line}`, borderRadius: 7 }}>
+                {Object.keys(PLAT_ACCOUNTS).map(k => {
+                  const on = PLAT === k;
+                  return (
+                    <span key={k}
+                      onClick={() => { if (k === PLAT) return; if (!guardSwitch()) return; setPlat(k); }}
+                      title={`${PLAT_SHORT[k]} · ${(PLAT_ACCOUNTS[k] || []).join(" / ")}`}
+                      style={{
+                        cursor: on ? "default" : "pointer", fontSize: 11.5, fontWeight: 700,
+                        padding: "4px 12px", borderRadius: 5,
+                        color: on ? "#fff" : C.sub, background: on ? C.brand : "transparent",
+                      }}>{PLAT_SHORT[k]}</span>
+                  );
+                })}
+              </div>
+            </>
+          )}
           <span style={{ fontSize: 12, color: C.sub }}>月份:</span>
           <select value={month.slice(0, 4)} onChange={e => { if (!guardSwitch()) return; setMonth(`${e.target.value}-${month.slice(5, 7)}-01`); }}
             style={{ padding: "5px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12 }}>
@@ -9391,8 +9431,9 @@ function StoreMonthly() {
               <div style={{ ...th, textAlign: "left" }}>{month.slice(0, 7)} · 项目 (¥)</div>
               {STORES.map(s => (
                 <div key={s} style={{ ...th, ...(shareOn && SHARE_GROUP.includes(s) ? { background: "#2a4a78" } : {}) }}
-                  title={shareOn && SHARE_GROUP.includes(s) ? `${SHARE_GROUP.join(" / ")} 三家: 人工/场地 共享(只扣一次), 办公室费用明细 = 当月明细页合计, 净利润按三家合计` : undefined}>
-                  {s}
+                  title={shareOn && SHARE_GROUP.includes(s) ? `${SHARE_GROUP.join(" / ")} 三家: 人工/场地 共享(只扣一次), 办公室费用明细 = 当月明细页合计, 净利润按三家合计` : `${PLAT_SHORT[PLAT]} 平台 · ${s}`}>
+                  <div>{s}</div>
+                  <div style={{ fontSize: 9.5, fontWeight: 500, color: "#9fb8d4", marginTop: 1 }}>{PLAT_SHORT[PLAT]}</div>
                 </div>
               ))}
             </div>
@@ -9489,6 +9530,15 @@ function StoreMonthly() {
                       const v = opsCost(st);
                       return <div key={st} style={{ ...td, padding: "12px 10px", color: v ? C.ink : C.faint, fontWeight: v ? 600 : 400 }}>{v ? v.toFixed(2) : "—"}</div>;
                     }
+                    // 办公室费用是公司级: CD / Mano 平台不重复扣, 也不允许在这里填 (KK 2026-11-30)
+                    if (row.k === "其他" && PLAT !== "amazon") {
+                      return (
+                        <div key={st} style={{ ...td, padding: "12px 10px", fontSize: 11, color: C.faint }}
+                          title="办公室费用是公司级费用，已在 amz 平台的三家合计里统一扣一次，这里不重复扣">
+                          —
+                        </div>
+                      );
+                    }
                     if (row.type === "storeother") {            // 店铺其他费用 = 当月 store_other_expense 按店合计 (自动, 只读)
                       const v = storeOtherTotal(st);
                       // 没录入的月份一律按 0 显示 — 全部店铺全部月份 (KK 2026-09-19)
@@ -9531,13 +9581,14 @@ function StoreMonthly() {
       )}
 
       <div style={{ marginTop: 10, fontSize: 11, color: C.faint, lineHeight: 1.8 }}>
-        · <b>各项成本</b> 自动取自「店铺运维费用」当月数据 (欧元合计 × 汇率 + 月固定¥), 不用手填<br />
+        · <b>平台</b> amz / CD / Mano 三个切换，一次只看一个平台的店。ManoMano 的店也叫「飞鸟」，和亚马逊飞鸟<b>分开各算各的</b>，不混在一列；CD 的店是「梦想」<br />
+        · <b>各项成本</b> 自动取自「店铺运维费用」当月数据 (欧元合计 × 汇率 + 月固定¥), 不用手填；按当前平台取该平台的运维费用（CD 走 CD 的 8 类科目）<br />
         · <b>收入</b> 按店铺手工录入<br />
         · <b>店铺其他费用</b> 由「店铺其他费用」Tab 当月按店合计自动填入 (只读, 改去明细页维护)<br />
-        · <b>人工</b> 由「人力系统」自动取数(成都团队当月总人力成本 = 应发 + 公司社保 + 公司公积金), <b>锁定不可手填</b>, 其余店铺仍按店手填 · <b>场地</b> {SHARE_GROUP.join("/")} 三家共享 <b>可手填</b>(没录过的月份按默认 ¥3,800 计), 三家合并成一格填一次, 不重复扣<br />
-        · <b>办公室费用明细</b> 由「办公室费用明细」Tab 自动汇总当月 office_expense 合计, 三家合并格里只读显示(非 share 店铺仍可按店手填)<br />
+        · <b>人工</b> 由「人力系统」自动取数(成都团队当月总人力成本 = 应发 + 公司社保 + 公司公积金), 在 amz 平台锁定不可手填；CD / Mano 平台按店手填 · <b>场地</b> {SHARE_GROUP.join("/")} 三家共享 <b>可手填</b>(没录过的月份按默认 ¥3,800 计), 三家合并成一格填一次, 不重复扣<br />
+        · <b>办公室费用明细</b> 是公司级费用，只在 amz 平台的三家合并格里扣一次；CD / Mano 平台显示「—」，不重复扣<br />
         · 单店 <b>店铺利润</b> = 收入 − 各项成本 − 店铺其他费用<br />
-        · <b>净利润</b>: {SHARE_GROUP.join("/")} = 三家店铺利润合计 − 共享人工 − 共享场地 − 当月办公室费用明细合计; 其余店铺各自 = 店铺利润 − 人工 − 场地 − 办公室费用明细<br />
+        · <b>净利润</b>: {SHARE_GROUP.join("/")} = 三家店铺利润合计 − 共享人工 − 共享场地 − 当月办公室费用明细合计; amz 其余店铺各自 = 店铺利润 − 人工 − 场地 − 办公室费用明细; CD / Mano = 店铺利润 − 人工 − 场地<br />
         · 收入的长期来源待定 (后续可接订单数据), 现在先手工填
       </div>
 
