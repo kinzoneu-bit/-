@@ -691,8 +691,9 @@ export default function App() {
           ...(["admin", "fr", "cd_procurement", "finance", "cd_supplier"].includes(curRole) ? [["costbook", "成本台账"]] : []),
           // 店铺其他费用: 全部成员 — 2026-09-17 KK 定
           ["storeother", "其他费用"],
-          // 店铺月度核算: 仅管理层 (admin + 法国成员 fr + 成都采购 黄丹 + 财务专员) — KK 2026-09-16/18 定
-          ...(["admin", "fr", "cd_procurement", "finance"].includes(curRole) ? [["storemonthly", "月度核算"]] : []),
+          // 店铺月度核算: admin + fr + 黄丹(仅三家) + 夏蕾 + 诗琪 — KK 2026-11-30 开放诗琪
+          // 注: 能进页面 ≠ 能看全部。人工/场地/办公室费用明细/净利润 四行只 admin 可见 (组件内过滤)
+          ...(["admin", "fr", "cd_procurement", "finance", "cd_promotion"].includes(curRole) ? [["storemonthly", "月度核算"]] : []),
           // 财务核算: admin + 成都采购(黄丹) + 财务专员 — 2026-09-18 KK 定
           ...(["admin", "cd_procurement", "finance"].includes(curRole) ? [["finance", "财务核算"]] : []),
           // 办公室费用明细: 可见 = admin(你) + fr(泺伊) + 黄丹 + 财务专员(夏蕾); 登记只有黄丹 — KK 2026-09-18 定
@@ -9266,8 +9267,14 @@ function StoreMonthly() {
   const shareOn = PLAT === "amazon" && SHARE_GROUP.every(s => STORES.includes(s));
   const GRID = `220px repeat(${Math.max(STORES.length, 1)}, minmax(150px, 1fr))`;
   const isCD = PLAT === "cdiscount";
+  // ★ 敏感行：人工 / 场地 / 办公室费用明细 / 净利润 —— 只有 admin(KK) 可见
+  //   KK 2026-11-30 定：这三块是公司级成本与最终净利，不向运营/采购/财务开放；
+  //   其他人看到的表格止于「店铺利润」。amz / CD / Mano 三个平台同一套规则。
+  const SENSITIVE_ROWS = ["人工", "场地", "其他", "净利润"];
+  const canSeeSensitive = role === "admin";
   // CD 走三段式科目表（订单贡献毛利 / 平台费用差额 / ...），amz + Mano 走原表 — KK 2026-11-30
-  const ROWS = isCD ? ROWS_CD : ROWS_AMZ;
+  const ROWS_ALL = isCD ? ROWS_CD : ROWS_AMZ;
+  const ROWS = canSeeSensitive ? ROWS_ALL : ROWS_ALL.filter(r => !SENSITIVE_ROWS.includes(r.k));
   const [drafts, setDrafts] = useState({});
   const [pendingMap, setPendingMap] = useState({});
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -9280,10 +9287,11 @@ function StoreMonthly() {
       if (data && data.user) setRole(getUserRole(data.user.email || ""));
     }).catch(() => {}).finally(() => setRoleReady(true));
   }, []);
-  // 仅管理层: admin + 法国成员 fr + 成都采购(黄丹) — KK 2026-09-16 定
-  // 可写: admin(你) + 成都采购(黄丹) + 财务专员(夏蕾) —— 法国成员(泺伊)只读 — KK 2026-09-18 定
-  const canEdit = role === "admin" || role === "cd_procurement" || role === "finance";
-  const canEditRate = canEdit;
+  // 仅管理层可进页面；页内编辑权 = 只有 admin(KK)
+  // 2026-11-30 收紧：人工/场地/办公室/净利润 已收为 admin 专属，黄丹与夏蕾改为只读
+  const canEdit = role === "admin";
+  // 汇率仍对 黄丹/夏蕾 开放（她们在「运维费用」录账单时要用），不影响敏感行可见性
+  const canEditRate = role === "admin" || role === "cd_procurement" || role === "finance";
   // 「收入」只有 admin(KK) 可改, 其他角色一律只读 — KK 2026-09-19 定
   const canEditIncome = role === "admin";
 
@@ -9303,7 +9311,10 @@ function StoreMonthly() {
     Promise.all([
       scoped(supabase.from("opsfee_monthly").select("*").eq("month", month)),
       scoped(supabase.from("store_monthly_costs").select("*").eq("month", month), true),
-      supabase.from("office_expense").select("amount,region").gte("exp_date", offStart).lt("exp_date", offEnd),
+      // 办公室费用明细 = 公司级敏感数据：非 admin 根本不请求（RLS 也挡），页面不出现该行
+      canSeeSensitive
+        ? supabase.from("office_expense").select("amount,region").gte("exp_date", offStart).lt("exp_date", offEnd)
+        : Promise.resolve({ data: [], error: null }),
       scoped(supabase.from("store_other_expense").select("store, amount").gte("exp_date", offStart).lt("exp_date", offEnd)),
       // CD 平台额外取订单侧当月数据：贡献毛利(¥) + 已在毛利里扣过的平台费(€) — KK 2026-11-30
       isCD
@@ -9338,13 +9349,15 @@ function StoreMonthly() {
   useEffect(() => {
     let alive = true;
     setHrLabor(null);
+    // 人工是敏感行（只 admin 可见）→ 其他人不调这个接口，避免数字白下发到浏览器
+    if (!canSeeSensitive) return () => { alive = false; };
     supabase.rpc("hr_labor_cost", { p_period: month.slice(0, 7) }).then(({ data, error }) => {
       if (!alive) return;
       if (error) { console.warn("读取人力系统人工失败(需先跑 打通运营系统_人工取数.sql): " + error.message); setHrLabor(null); return; }
       setHrLabor(data === null || data === undefined ? null : Number(data));
     });
     return () => { alive = false; };
-  }, [month]);
+  }, [month, canSeeSensitive]);
 
   // 「各项成本」= 运维费用: 欧元合计 × 汇率 + 月固定¥ (该店铺当月完全没数据则记 0)
   const opsCost = (store) => {
@@ -9498,9 +9511,9 @@ function StoreMonthly() {
           </div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
             {isCD ? (
-              <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>三段式</b>：订单贡献毛利 − 平台费用差额 − 店铺其他费用 = 店铺利润；净利润 = 店铺利润 − 人工 − 场地 · {month.slice(0, 7)} 订单 {cdOrders.length} 单</>
+              <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>三段式</b>：订单贡献毛利 − 平台费用差额 − 店铺其他费用 = 店铺利润{canSeeSensitive ? "；净利润 = 店铺利润 − 人工 − 场地" : ""} · {month.slice(0, 7)} 订单 {cdOrders.length} 单</>
             ) : (
-              <>每月独立一张 · 单位：人民币 ¥ · 店铺利润 = 收入−各项成本−店铺其他费用 · 净利润 = 店铺利润−人工−场地−办公室费用明细 · {month.slice(0, 7)} 办公室费用明细汇总 ¥{officeTotal.toFixed(2)} {officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}</>
+              <>每月独立一张 · 单位：人民币 ¥ · 店铺利润 = 收入−各项成本−店铺其他费用{canSeeSensitive ? ` · 净利润 = 店铺利润−人工−场地−办公室费用明细 · ${month.slice(0, 7)} 办公室费用明细汇总 ¥${officeTotal.toFixed(2)} ${officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}` : ""}</>
             )}
           </div>
         </div>
@@ -9796,9 +9809,15 @@ function StoreMonthly() {
           </>
         )}
         · <b>店铺其他费用</b> 由「店铺其他费用」Tab 当月按店合计自动填入 (只读, 改去明细页维护)<br />
-        · <b>人工</b> 由「人力系统」自动取数(成都团队当月总人力成本 = 应发 + 公司社保 + 公司公积金), 在 amz 平台锁定不可手填；CD / Mano 平台按店手填 · <b>场地</b> {SHARE_GROUP.join("/")} 三家共享 <b>可手填</b>(没录过的月份按默认 ¥3,800 计), 三家合并成一格填一次, 不重复扣<br />
-        · <b>办公室费用明细</b> 是公司级费用，只在 amz 平台的三家合并格里扣一次；CD / Mano 平台显示「—」，不重复扣<br />
-        · <b>净利润</b>: {SHARE_GROUP.join("/")} = 三家店铺利润合计 − 共享人工 − 共享场地 − 当月办公室费用明细合计; amz 其余店铺各自 = 店铺利润 − 人工 − 场地 − 办公室费用明细; CD / Mano = 店铺利润 − 人工 − 场地<br />
+        {canSeeSensitive ? (
+          <>
+            · <b>人工</b> 由「人力系统」自动取数(成都团队当月总人力成本 = 应发 + 公司社保 + 公司公积金), 在 amz 平台锁定不可手填；CD / Mano 平台按店手填 · <b>场地</b> {SHARE_GROUP.join("/")} 三家共享 <b>可手填</b>(没录过的月份按默认 ¥3,800 计), 三家合并成一格填一次, 不重复扣<br />
+            · <b>办公室费用明细</b> 是公司级费用，只在 amz 平台的三家合并格里扣一次；CD / Mano 平台显示「—」，不重复扣<br />
+            · <b>净利润</b>: {SHARE_GROUP.join("/")} = 三家店铺利润合计 − 共享人工 − 共享场地 − 当月办公室费用明细合计; amz 其余店铺各自 = 店铺利润 − 人工 − 场地 − 办公室费用明细; CD / Mano = 店铺利润 − 人工 − 场地
+          </>
+        ) : (
+          <>· 表格止于<b style={{ color: C.ink }}>店铺利润</b>。人工 / 场地 / 办公室费用明细 / 净利润 属公司级数据，不对本角色开放（如需查看请联系 KK）</>
+        )}
       </div>
 
       {pendingCount > 0 && !pwdOpen && (
