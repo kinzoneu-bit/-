@@ -5572,6 +5572,17 @@ function OrderRecords() {
   useEffect(() => { loadRows(); }, []);
   // CD 产品中文名映射：平台SKU → 我们自己的中文命名（主数据存在 inventory.product_name，库存页维护）
   // 订单只负责显示中文名，平台SKU / 内部编码都不显示 — KK 2026-11-26
+  // 汇率按月各自记录在 fx_rates → 退款核实必须用订单所属月份的汇率，不能写死 —
+  // KK 2026-11-30：1-6 月改 7.7、7 月起 7.2，写死会把上半年退款损失算回 7.2
+  const [fxMap, setFxMap] = useState({});
+  useEffect(() => {
+    supabase.from("fx_rates").select("month,rate").limit(200)
+      .then(({ data }) => {
+        const m = {};
+        (data || []).forEach(r => { const k = String(r.month || "").slice(0, 7); if (k) m[k] = Number(r.rate) || 0; });
+        setFxMap(m);
+      });
+  }, []);
   const [cnMap, setCnMap] = useState({});
   useEffect(() => {
     supabase.from("inventory").select("sku,product_name").eq("platform", "cdiscount").limit(5000)
@@ -5901,9 +5912,10 @@ function OrderRecords() {
       {/* 退款可售核实浮层 (KK 2026-11-25)：可售 → 货值损失冲回；不可售 → 全额计损 */}
       {showRefAudit && (() => {
         const list = view.filter(isRefund);
-        const RATE = 7.2;
+        // 汇率取订单所属月份的 fx_rates，取不到才退回 7.2（KK 2026-11-30）
+        const rateOf = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
         const calcLoss = (r, saleable) => {
-          const fee = (Number(r.service_fee || 0) + Number(r.fbc_fee || 0)) * RATE;
+          const fee = (Number(r.service_fee || 0) + Number(r.fbc_fee || 0)) * rateOf(r);
           // 拒收 / 未出仓：只损运费，货值不计损（KK 2026-11-26）
           if (r.refund_reason === "shipping-refused" || !refShipped(r)) return -Number(fee.toFixed(2));
           // 卖家退款：默认全损 = 到仓价 × 件数 + 费用；只有标了「可售」才把货值冲回
@@ -5969,7 +5981,7 @@ function OrderRecords() {
                 )}
                 {shownList.map((r, i) => {
                   const st = stateOf(r);
-                  const fee = (Number(r.service_fee || 0) + Number(r.fbc_fee || 0)) * RATE;
+                  const fee = (Number(r.service_fee || 0) + Number(r.fbc_fee || 0)) * rateOf(r);
                   const loss = calcLoss(r, st === true);
                   return (
                     <div key={r.id} style={{ display: "grid", gridTemplateColumns: "86px 150px 100px 76px 118px 62px 86px 92px 158px 92px", fontSize: 11, borderBottom: `1px solid ${C.line}`, background: (refPending(r) && st === null) ? "rgba(226,86,76,.07)" : (i % 2 ? C.bg : "transparent") }}>
