@@ -3012,7 +3012,7 @@ function Shipments() {
                       if (c.k === "prep_days") {
                         const d = prepDays(r);
                         return (
-                          <div key={r.id + c.k} title="准备周期 = 付款日 → 发货日（付款后到货发出：供应商备货 + 等物流单）"
+                          <div key={r.id + c.k} title="准备周期 = 付款日 → 发货日（付款后到货发出：供应商备货 + 等物流单）· 没填付款日就留空，不再用采购日兜底"
                             style={{ ...cell(c.k), fontWeight: 600, color: d == null ? C.faint : d > 30 ? "#b07414" : "#0f8b7e" }}>
                             {d == null ? "—" : `${d} 天`}
                           </div>
@@ -4151,7 +4151,8 @@ function InventoryStats() {
     { k: "purchase_date",  l: "采购时间" },
     { k: "pay_date",       l: "付款日期" },
     { k: "ship_date_disp", l: "发货时间", disp: r => r.ship_date },
-    { k: "prep_days",      l: "准备周期", calc: r => daysBetween(r.pay_date || r.purchase_date, r.ship_date) },
+    // 准备周期 = 付款日 → 发货日 (KK 2026-11-30 定: 不再用采购日兜底, 没付款就留空)
+    { k: "prep_days",      l: "准备周期", calc: r => daysBetween(r.pay_date, r.ship_date) },
     { k: "listed_date",    l: "上架时间" },
     { k: "logistics_days", l: "物流周期", calc: r => daysBetween(r.ship_date, r.listed_date) },
     { k: "sold_date",      l: "售完时间" },
