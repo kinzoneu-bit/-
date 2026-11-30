@@ -10107,7 +10107,6 @@ function Shelf() {
   const [openC, setOpenC] = useState({});      // 展开的类目, key = brand|groupIdx|catIdx
   const [filterC, setFilterC] = useState({});  // 每个类目的筛选: undefined|'selling'|'idle'
   const [openL, setOpenL] = useState({});      // 展开的末端类目, key = ckey|leafIdx
-  const [openPV, setOpenPV] = useState({});    // 展开的产品变体, key = productId
   const [projectFor, setProjectFor] = useState(null); // 跳转 Project 弹窗
   // 交接状态: leaf_id → box_key (供 leaf 行显示阶段标签, 与开发进度拖拽同步)
   const [handoffMap, setHandoffMap] = useState({});
@@ -10356,7 +10355,6 @@ function Shelf() {
     // 导致同层所有兄弟共用同一个 key → 点一个全都展开。KK 2026-11-27 报。
     const subKey = `${parentKey}|${sub.id != null ? sub.id : "sub" + si}`;
     const subOpen = !!openC[subKey];
-    const subDetail = catDetail(sub.name);  // 单参数查找 (不依赖 g, 避免 ReferenceError)
     const pad = 58 + depth * 18;
     return (
       <div key={sub.id != null ? sub.id : "s" + si} style={{ borderTop: si ? `1px solid ${C.line}` : "none" }}>
@@ -10379,81 +10377,15 @@ function Shelf() {
           </span>
           {sideBtn(sub)}
         </div>
-        {subOpen && (
+        {subOpen && sub.children && sub.children.length > 0 && (
           <div style={{ background: C.bg, borderTop: `1px solid ${C.line}` }}>
-            {sub.children && sub.children.length > 0 && renderCatTree(sub.children, subKey, depth + 1)}
-            {subDetail && subDetail.products && subDetail.products.length > 0 && (
-              <div style={{ padding: `8px 16px 14px ${pad + 24}px`, background: C.panel }}>
-                <div style={{ fontSize: 11, color: C.sub, fontWeight: 700, letterSpacing: ".04em", marginBottom: 4 }}>产品</div>
-                {subDetail.products.map((p) => renderProductRow(p, sub.id))}
-              </div>
-            )}
+            {renderCatTree(sub.children, subKey, depth + 1)}
           </div>
         )}
       </div>
     );
   }) : null;
 
-  // 产品行渲染 (含变体下拉) · 复用 shownProducts 分支和 detail 分支
-  const renderProductRow = (p, leafId) => {
-    const variants = Array.isArray(p.variants) ? p.variants : [];
-    const pOpen = !!openPV[p.id];
-    const canEditThis = canEditSt(leafId);
-    return (
-      <div key={p.id} style={{ fontSize: 12, padding: "6px 0", color: C.ink }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {variants.length > 0 && (
-            <span onClick={(e) => { e.stopPropagation(); setOpenPV(st => ({ ...st, [p.id]: !st[p.id] })); }}
-              style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", color: C.sub }}>
-              <Caret open={pOpen} small />
-            </span>
-          )}
-          <span onClick={canEditThis ? (e) => { e.stopPropagation(); setEdit({ type: "product", table: "products", id: p.id, st: p.st, label: p.name, leafId }); } : undefined}
-            style={{ width: 6, height: 6, borderRadius: 2, background: SHELF_ST[p.st] ? SHELF_ST[p.st].color : C.faint, display: "inline-block", cursor: canEditThis ? "pointer" : "default", opacity: canEditThis ? 1 : 0.45 }}
-            title={canEditThis ? "点击修改状态" : "仅管理员/法国或本阶段负责人可修改"} />
-          {p.name}
-          <span style={{ color: C.faint, fontSize: 11 }}>· {SHELF_ST[p.st] ? SHELF_ST[p.st].label : p.st}</span>
-          {variants.length > 0 ? (
-            <span style={{ color: C.faint, fontSize: 11 }}>
-              · {p.spu && <>SPU: <span style={{ fontFamily: "monospace" }}>{p.spu}</span> · </>}
-              {variants.length}个变体
-            </span>
-          ) : (
-            p.asin && (
-              <a href={`https://amazon.fr/dp/${p.asin}`} target="_blank" rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                style={{ color: C.brand, fontSize: 11, textDecoration: "none" }}>
-                · ASIN <span style={{ fontFamily: "monospace" }}>{p.asin}</span>
-              </a>
-            )
-          )}
-        </div>
-        {/* 变体下拉 (默认全部展开) */}
-        {variants.length > 0 && (
-          <div style={{ marginLeft: 28, marginTop: 6, padding: "6px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, fontSize: 11, color: C.sub }}>
-            {variants.map((v, vi) => (
-              <div key={vi} style={{ display: "flex", alignItems: "center", gap: 12, padding: "3px 0" }}>
-                {v.color && (
-                  <span style={{ display: "inline-flex", alignItems: "center", minWidth: 50 }}>
-                    <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 2, background: (p.variant_colors || []).find(c => c.name === v.color)?.hex || "#888", marginRight: 4, border: `1px solid ${C.line}` }} />
-                    {v.color}
-                  </span>
-                )}
-                {v.size && <span style={{ fontFamily: "monospace", minWidth: 24 }}>{v.size}</span>}
-                {v.asin ? (
-                  <a href={`https://amazon.fr/dp/${v.asin}`} target="_blank" rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    style={{ color: C.brand, textDecoration: "none", fontFamily: "monospace" }}>
-                    {v.asin}
-                  </a>
-                ) : <span style={{ color: C.faint, fontStyle: "italic" }}>ASIN 待填</span>}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  };
 
   return (
     <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
@@ -10605,19 +10537,14 @@ function Shelf() {
                                       })()}
                                       {sideBtn(c, `${g.name} › ${c.name}`)}
                                     </div>
-                                    {cOpen && (
+                                    {cOpen && ((c.children && c.children.length > 0) || (detail && detail.suppliers && detail.suppliers.length > 0)) && (
                                       <div style={{ background: C.bg, borderTop: `1px solid ${C.line}` }}>
                                         {/* 子类目 (cat 嵌套, 包 try-catch 防止渲染报错) */}
                                         {c.children && c.children.length > 0 && (() => {
                                           try { return renderCatTree(c.children, ckey, 1); } catch (e) { console.error("cat nested render err:", e); return null; }
                                         })()}
-                                        {detail && detail.products && detail.products.length > 0 && (
-                                          <div style={{ padding: '6px 16px 12px 82px', background: C.panel }}>
-                                            <div style={{ fontSize: 11, color: C.sub, fontWeight: 700, letterSpacing: '.04em', marginBottom: 4 }}>产品</div>
-                                            {detail.products.map((p) => renderProductRow(p, c.id))}
-                                          </div>
-                                        )}
-                                        {/* 供应商: 显示在产品之后 */}
+                                        {/* 产品不在树上展示, 统一在右侧类目详情面板看 (KK 2026-11-30) */}
+                                        {/* 供应商: 显示在子类目之后 */}
                                         {detail && detail.suppliers && detail.suppliers.length > 0 && (
                                           <div style={{ padding: '0 16px 8px 82px' }}>
                                             <div style={{ fontSize: 11, color: C.sub, fontWeight: 700, letterSpacing: '.04em', marginBottom: 4 }}>供应商</div>
@@ -10803,11 +10730,13 @@ function Shelf() {
       <CatSidePanel
         cat={sideCat}
         canEditSt={sCatSt}
+        canEditProd={canEditSt}
         me={shelfEmail ? shelfEmail.split("@")[0] : ""}
         onClose={() => setSideCat(null)}
         onSetSt={sideSaveSt}
         onSaveField={sideSaveField}
         onAddProduct={(catId) => setAddProd({ catId })}
+        onEditProduct={(p) => setEdit({ type: "product", table: "products", id: p.id, st: p.st, label: p.name, leafId: sideCat && sideCat.id })}
       />
     </div>
   );
@@ -10816,7 +10745,7 @@ function Shelf() {
 // ── 类目侧栏 ────────────────────────────────────────────────
 // 四块从上到下: ① 在售产品 ② 调研报告外链 ③ 判断选项 ④ 分析记录
 // 交互: 点类目行只展开下一级, 点行尾 › 才开侧栏; 打开时点别的类目是切换内容
-function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField, onAddProduct }) {
+function CatSidePanel({ cat, canEditSt, canEditProd, me, onClose, onSetSt, onSaveField, onAddProduct, onEditProduct }) {
   const [repForm, setRepForm] = useState(null); // { title, url, verdict, summary }
   const [anaText, setAnaText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -10915,10 +10844,10 @@ function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField, onAdd
         {/* 内容 */}
         <div style={{ flex: 1, overflowY: "auto", padding: "14px 15px 22px" }}>
 
-          {/* ① 在售产品 */}
+          {/* ① 产品（树上不再展示产品，全部在这里；点状态点可改状态） */}
           <div style={box}>
             <div style={lbl}>
-              在售产品
+              产品
               {onAddProduct && (
                 <span onClick={() => onAddProduct(cat.id)}
                   style={{ marginLeft: "auto", color: C.brand, cursor: "pointer", fontWeight: 600 }}>+ 产品</span>
@@ -10926,7 +10855,7 @@ function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField, onAdd
             </div>
             <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 4 }}>
               <span style={{ fontSize: 30, fontWeight: 800, color: C.brand, lineHeight: 1 }}>{selling.length}</span>
-              <span style={{ fontSize: 12, color: C.sub }}>款</span>
+              <span style={{ fontSize: 12, color: C.sub }}>款在售</span>
               <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>含子类目共 {deepSell} 款</span>
             </div>
             {own.length > 0 && (
@@ -10934,17 +10863,24 @@ function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField, onAdd
                 本节点共 {own.length} 款（在售 {selling.length} · 其它 {own.length - selling.length}）
               </div>
             )}
-            <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: selling.length ? 8 : 0 }}>
-              {selling.length === 0 ? (
-                <div style={{ fontSize: 12, color: C.faint, padding: "6px 0" }}>本节点暂无在售产品</div>
-              ) : selling.map(p => (
-                <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", fontSize: 12.5, color: C.ink, borderBottom: `1px solid ${C.line}` }}>
-                  <span style={{ width: 5, height: 5, borderRadius: 2, background: SHELF_ST.selling.color, flex: "0 0 auto" }} />
-                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
-                  {p.spu ? <span style={{ fontSize: 10.5, color: C.faint, fontFamily: "monospace" }}>{p.spu}</span>
-                    : p.asin ? <span style={{ fontSize: 10.5, color: C.faint, fontFamily: "monospace" }}>{p.asin}</span> : null}
-                </div>
-              ))}
+            <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: own.length ? 8 : 0 }}>
+              {own.length === 0 ? (
+                <div style={{ fontSize: 12, color: C.faint, padding: "6px 0" }}>本节点暂无产品，点右上「+ 产品」添加</div>
+              ) : own.map(p => {
+                const st = SHELF_ST[p.st] || { label: p.st, color: C.faint };
+                const clickable = !!(canEditProd && canEditProd(cat.id));
+                return (
+                  <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", fontSize: 12.5, color: C.ink, borderBottom: `1px solid ${C.line}` }}>
+                    <span onClick={clickable ? () => onEditProduct(p) : undefined}
+                      title={clickable ? "点击修改状态" : "仅管理员/法国或本阶段负责人可改"}
+                      style={{ width: 6, height: 6, borderRadius: 2, background: st.color, flex: "0 0 auto", cursor: clickable ? "pointer" : "default", opacity: clickable ? 1 : 0.5 }} />
+                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                    <span style={{ fontSize: 10.5, color: st.color, flex: "0 0 auto" }}>{st.label}</span>
+                    {p.spu ? <span style={{ fontSize: 10.5, color: C.faint, fontFamily: "monospace" }}>{p.spu}</span>
+                      : p.asin ? <span style={{ fontSize: 10.5, color: C.faint, fontFamily: "monospace" }}>{p.asin}</span> : null}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
