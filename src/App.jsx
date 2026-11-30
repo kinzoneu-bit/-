@@ -1870,7 +1870,7 @@ function Shipments() {
 
   // —— 采购单 → 发货行（KK 2026-11-28）——
   // 一批发货 = 多张采购单各拿一部分凑成一批（多对多）；每行记自己的来源采购单，
-  // 采购日 / 付款日随行带过来 → 准备周期 = 付款日 → 发货日，全部自动，不用手填。
+  // 采购发起日随行带过来 → 库存里算「采购发起日 → 发货日 = 准备周期」，全部自动。
   const [poInfo, setPoInfo] = useState({});     // purchase_id → 采购单
   const [poAlloc, setPoAlloc] = useState({});   // purchase_id → 已分配件数（purchase_batches 合计）
   const loadPo = async () => {
@@ -1889,14 +1889,8 @@ function Shipments() {
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (shipRole) loadPo(); }, [shipRole]);
-  // 发货行的采购日 / 付款日 / 准备天数
+  // 发货行的采购单（只用于凑批弹窗显示来源单，不再在列表里重复显示采购日/付款日）
   const poOf = (r) => (r && r.purchase_id ? poInfo[r.purchase_id] : null);
-  const prepDays = (r) => {
-    const po = poOf(r);
-    if (!po || !po.pay_date || !r.ship_date) return null;
-    const ms = new Date(r.ship_date).getTime() - new Date(po.pay_date).getTime();
-    return ms < 0 ? null : Math.round(ms / 86400000);
-  };
 
   // —— 批次发货：多张采购单各拿一部分凑成一批（KK 2026-11-28 的业务场景）——
   const TODAY_S = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
@@ -2012,7 +2006,7 @@ function Shipments() {
     });
     // 平台跟随该行原值，不因当前筛选变化（KK 2026-11-28）
     clean.platform = (rows.find(r => r.id === editShip.id) || {}).platform || platView;
-    // 来源采购单（改了它，采购日/付款日/准备天数跟着重算）
+    // 来源采购单（改了它，带过去的采购发起日跟着重算）
     if (!locked) clean.purchase_id = shipForm.purchase_id || null;
     // 记「录入人」; 若该批已复核, 非金额字段的改动把它打回「待复核」
     Object.assign(clean, g ? ownerPatch(g) : { batch_owner: myEmail, batch_owner_at: new Date().toISOString() });
@@ -2043,9 +2037,8 @@ function Shipments() {
       asin: r.asin || null, product_name: r.product_name,
       listed_date: today, listed_qty: avail,
       landed_cost: r.landed_cost != null ? Number(r.landed_cost) : null,
-      // 采购链路随行带进库存（KK 2026-11-28）：准备周期 = 付款日 → 发货日
+      // 采购链路随行带进库存（KK 2026-11-30）：采购发起日 → 发货日 = 准备周期
       purchase_date: (po && po.order_date) || null,
-      pay_date: (po && po.pay_date) || null,
     };
     const { error: e1 } = await supabase.from("inventory").upsert({ shipment_id: r.id, ...rec }, { onConflict: "shipment_id" });
     if (e1) { alert("写入库存失败(请先建表 inventory): " + e1.message); return; }
@@ -2064,10 +2057,7 @@ function Shipments() {
     { k: "track_node", l: "在途跟进", w: 140, t: "batch", ty: "text" },
     { k: "review", l: "复核", w: 136, t: "batch", ty: "text" },   // 批次级: 复核状态 / 双人确认入口 (KK 2026-09-18)
     { k: "product_name", l: "名称", w: 130, t: "row" },
-    // 采购链路（KK 2026-11-28）：行上自动带出来源采购单的采购日/付款日，不用手填
-    { k: "po_order", l: "采购日", w: 82, t: "row" },
-    { k: "po_pay", l: "付款日", w: 82, t: "row" },
-    { k: "prep_days", l: "准备天数", w: 72, t: "row" },
+    // 采购时间/准备周期统一在「库存统计」里看，发货记录不再重复显示 — KK 2026-11-30
     { k: "asin", l: "ASIN", w: 100, t: "row" },
     { k: "qty", l: "数量", w: 60, t: "row" },
     { k: "purchase_price", l: "采购价", w: 80, t: "row" },
@@ -2598,7 +2588,7 @@ function Shipments() {
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
           {canEdit && (
             <button onClick={openNewShip}
-              title="多张采购单各拿一部分 → 凑成一批发出去；采购日/付款日自动带到每一行"
+              title="多张采购单各拿一部分 → 凑成一批发出去；采购发起日自动带给库存，算准备周期"
               style={{ padding: "7px 16px", background: C.brand, color: "#fff", border: "none", borderRadius: 6, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
               + 批次发货（凑批）
             </button>
@@ -3000,24 +2990,6 @@ function Shipments() {
                         </div>
                       );
                       if (c.k === "asin") return <div key={r.id + c.k} style={{ ...cell(c.k), color: C.sub }}>{r.asin || "—"}</div>;
-                      if (c.k === "po_order" || c.k === "po_pay") {
-                        const po = poOf(r);
-                        const v = c.k === "po_order" ? (po && po.order_date) : (po && po.pay_date);
-                        return (
-                          <div key={r.id + c.k}
-                            title={po ? `来源采购单 ${po.po_no || "(无单号)"} · ${po.product_name || ""}` : "未关联采购单 · 点行末 ✎ 选来源采购单"}
-                            style={{ ...cell(c.k), fontSize: 10, color: v ? C.sub : C.faint }}>{v || "—"}</div>
-                        );
-                      }
-                      if (c.k === "prep_days") {
-                        const d = prepDays(r);
-                        return (
-                          <div key={r.id + c.k} title="准备周期 = 付款日 → 发货日（付款后到货发出：供应商备货 + 等物流单）· 没填付款日就留空，不再用采购日兜底"
-                            style={{ ...cell(c.k), fontWeight: 600, color: d == null ? C.faint : d > 30 ? "#b07414" : "#0f8b7e" }}>
-                            {d == null ? "—" : `${d} 天`}
-                          </div>
-                        );
-                      }
                       if (c.k === "qty") return <div key={r.id + c.k} style={{ ...cell(c.k), fontWeight: 600 }}>{r.qty}</div>;
                       if (c.k === "purchase_price") return <div key={r.id + c.k} style={cell(c.k)}>{r.purchase_price ? "¥" + Number(r.purchase_price).toFixed(2) : "—"}</div>;
                       if (c.k === "goods_value") return <div key={r.id + c.k} style={cell(c.k)}>{r.goods_value || "—"}</div>;
@@ -3088,7 +3060,7 @@ function Shipments() {
                 <div>
                   <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>批次发货 · 凑批</div>
                   <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
-                    多张采购单各拿一部分凑成一批 · 采购日/付款日/采购价按行自动带出 · 准备天数 = 付款日 → 发货日
+                    多张采购单各拿一部分凑成一批 · 采购日/采购价按行自动带出
                   </div>
                 </div>
                 <span onClick={() => !nbBusy && setNewShip(null)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 14 }}>✕</span>
@@ -3128,16 +3100,16 @@ function Shipments() {
 
               {/* 明细：选采购单 + 本次数量 */}
               <div style={{ padding: "0 18px 12px" }}>
-                <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.7fr) 90px 90px 92px 92px 100px 28px", background: "#1f3a68", fontSize: 10.5, color: "#fff", fontWeight: 600, borderRadius: 6 }}>
-                  {["来源采购单（产品 · 单号 · 可发）", "采购日", "付款日", "可发", "本次发货", "货值", ""].map((h, hi) => (
-                    <div key={hi} style={{ padding: "7px 8px", textAlign: hi === 0 ? "left" : "right", borderRight: hi < 6 ? "1px solid #2a4a78" : "none" }}>{h}</div>
+                <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.7fr) 90px 92px 92px 100px 28px", background: "#1f3a68", fontSize: 10.5, color: "#fff", fontWeight: 600, borderRadius: 6 }}>
+                  {["来源采购单（产品 · 单号 · 可发）", "采购日", "可发", "本次发货", "货值", ""].map((h, hi) => (
+                    <div key={hi} style={{ padding: "7px 8px", textAlign: hi === 0 ? "left" : "right", borderRight: hi < 5 ? "1px solid #2a4a78" : "none" }}>{h}</div>
                   ))}
                 </div>
                 {newShip.rows.map((x, i) => {
                   const po = poInfo[x.purchase_id];
                   const goods = po && po.unit_price != null ? Number(x.qty || 0) * Number(po.unit_price) : null;
                   return (
-                    <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(0,1.7fr) 90px 90px 92px 92px 100px 28px", borderTop: `1px solid ${C.line}`, fontSize: 11.5, color: C.ink, alignItems: "center" }}>
+                    <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(0,1.7fr) 90px 92px 92px 100px 28px", borderTop: `1px solid ${C.line}`, fontSize: 11.5, color: C.ink, alignItems: "center" }}>
                       <div style={{ padding: 4, borderRight: `1px solid ${C.line}` }}>
                         <select value={x.purchase_id} onChange={e => pickRow(i, { purchase_id: e.target.value })}
                           style={{ ...cellIn, color: x.purchase_id ? C.ink : C.faint }}>
@@ -3150,7 +3122,6 @@ function Shipments() {
                         </select>
                       </div>
                       <div style={{ padding: "6px 8px", textAlign: "right", color: po && po.order_date ? C.sub : C.faint, borderRight: `1px solid ${C.line}` }}>{(po && po.order_date) || "—"}</div>
-                      <div style={{ padding: "6px 8px", textAlign: "right", color: po && po.pay_date ? C.sub : C.faint, borderRight: `1px solid ${C.line}` }}>{(po && po.pay_date) || "—"}</div>
                       <div style={{ padding: "6px 8px", textAlign: "right", color: C.brand, fontWeight: 600, borderRight: `1px solid ${C.line}` }}>{po ? leftOf(po.id) : "—"}</div>
                       <div style={{ padding: "3px 4px", borderRight: `1px solid ${C.line}` }}>
                         <input value={x.qty} inputMode="decimal" placeholder="0"
@@ -3598,13 +3569,13 @@ function Shipments() {
                 要改就在下方点「发起修改申请」，由 <b>夏蕾 + 雪梅</b> 双方签字后才写入。
               </div>
             )}
-            {/* 来源采购单：采购日 / 付款日 / 准备天数从这张单带出（KK 2026-11-28） */}
+            {/* 来源采购单：采购发起日从这张单带到库存，准备周期在库存统计里算（KK 2026-11-30） */}
             <div style={{ marginBottom: 12 }}>
               <div style={{ fontSize: 11, color: C.sub, marginBottom: 4 }}>
-                来源采购单 <span style={{ fontSize: 10, color: C.faint, marginLeft: 4 }}>· 采购日 / 付款日从这里带出，列表自动算准备天数</span>
+                来源采购单 <span style={{ fontSize: 10, color: C.faint, marginLeft: 4 }}>· 采购发起日从这里带到库存记录</span>
               </div>
               {lockEdit ? (
-                <input disabled value={(() => { const p = poInfo[shipForm.purchase_id]; return p ? `${p.product_name || ""} · ${p.po_no || "无单号"} · 采购 ${p.order_date || "—"} · 付款 ${p.pay_date || "—"}` : "未关联"; })()}
+                <input disabled value={(() => { const p = poInfo[shipForm.purchase_id]; return p ? `${p.product_name || ""} · ${p.po_no || "无单号"} · 采购 ${p.order_date || "—"}` : "未关联"; })()}
                   style={{ width: "100%", padding: "7px 9px", background: C.bg, border: `1px dashed #b07414`, borderRadius: 6, color: C.sub, fontSize: 12, outline: "none" }} />
               ) : (
                 <select value={shipForm.purchase_id || ""} onChange={e => setShipForm(s => ({ ...s, purchase_id: e.target.value }))}
@@ -3614,7 +3585,7 @@ function Shipments() {
                     .filter(p => !p.product_name || !shipForm.product_name || p.product_name === shipForm.product_name)
                     .map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.product_name || "(无名)"} · {p.po_no || "无单号"} · 采购 {p.order_date || "—"} · 付款 {p.pay_date || "—"} · 共 {p.qty || 0} 件
+                        {p.product_name || "(无名)"} · {p.po_no || "无单号"} · 采购 {p.order_date || "—"} · 共 {p.qty || 0} 件
                       </option>
                     ))}
                 </select>
@@ -4018,7 +3989,7 @@ function InventoryStats() {
       listed_qty: r.listed_qty != null ? String(r.listed_qty) : "",
       stock_qty: r.stock_qty != null ? String(r.stock_qty) : "",
       landed_cost: r.landed_cost != null ? String(r.landed_cost) : "",
-      purchase_date: r.purchase_date || "", pay_date: r.pay_date || "", listed_date: r.listed_date || "", sold_date: r.sold_date || "",
+      purchase_date: r.purchase_date || "", listed_date: r.listed_date || "", sold_date: r.sold_date || "",
     };
     setInvForm(f); setEdInv({ id: r.id });
   };
@@ -4121,7 +4092,7 @@ function InventoryStats() {
     { k: "product_name", l: isAmazon ? "款式" : "中文名" },
     { k: isAmazon ? "asin" : "sku", l: skuHead }, { k: "listed_qty", l: "上架数量", t: "num" },
     { k: "stock_qty", l: "库存数量", t: "num" }, { k: "landed_cost", l: "到仓价", t: "num" },
-    { k: "purchase_date", l: "采购时间", t: "date" }, { k: "pay_date", l: "付款日期", t: "date" }, { k: "listed_date", l: "上架时间", t: "date" },
+    { k: "purchase_date", l: "采购时间", t: "date" }, { k: "listed_date", l: "上架时间", t: "date" },
     { k: "sold_date", l: "售完时间", t: "date" },
   ];
   const COLS = [
@@ -4149,10 +4120,9 @@ function InventoryStats() {
     // 仅 Cdiscount：标准 FBC 配送费(EUR/件)，运营手填 → 订单按 SKU 自动带入 (KK 2026-11-25)
     ...(isCD ? [{ k: "fbc_fee_std", l: "FBC标准费", fmt: "eur" }] : []),
     { k: "purchase_date",  l: "采购时间" },
-    { k: "pay_date",       l: "付款日期" },
     { k: "ship_date_disp", l: "发货时间", disp: r => r.ship_date },
-    // 准备周期 = 付款日 → 发货日 (KK 2026-11-30 定: 不再用采购日兜底, 没付款就留空)
-    { k: "prep_days",      l: "准备周期", calc: r => daysBetween(r.pay_date, r.ship_date) },
+    // 准备周期 = 采购单发起日 → 发货日（中间付款/入库/查货全算在里面，不分段）— KK 2026-11-30 定
+    { k: "prep_days",      l: "准备周期", calc: r => daysBetween(r.purchase_date, r.ship_date) },
     { k: "listed_date",    l: "上架时间" },
     { k: "logistics_days", l: "物流周期", calc: r => daysBetween(r.ship_date, r.listed_date) },
     { k: "sold_date",      l: "售完时间" },
@@ -4183,7 +4153,7 @@ function InventoryStats() {
   const W_OF_INV = {
     ship_date: 100, ship_warehouse: 100, ship_batch: 100, product_name: 130, asin: 130,
     listed_qty: 90, stock_qty: 90, fbc_detail: 180, age_days: 95, landed_cost: 100,
-    fbc_fee_std: 100, purchase_date: 100, pay_date: 92, ship_date_disp: 100, prep_days: 90,
+    fbc_fee_std: 100, purchase_date: 100, ship_date_disp: 100, prep_days: 90,
     listed_date: 100, logistics_days: 90, sold_date: 100, sales_days: 90, total_days: 90, cycle_rate: 70,
   };
   const W_INV = COLS.map(c => W_OF_INV[c.k] || 90);
