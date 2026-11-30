@@ -1982,6 +1982,8 @@ function Shipments() {
     loss_qty: "损耗", compensation_eur: "赔付(€)", loss_amount: "亏损", insurance_no: "保险单号",
     insured_amount: "投保金额", note: "备注",
   };
+  // ManoMano 的商品编码是 EAN，亚马逊是 ASIN，Cdiscount 仍用 ASIN 口径 — KK 2026-11-30
+  const idLabel = platView === "manomano" ? "EAN" : "ASIN";
   const openEditShip = (row) => {
     const f = {};
     SHIP_TEXT.concat(SHIP_DATE).concat(SHIP_NUM).forEach(k => f[k] = row[k] != null ? String(row[k]) : "");
@@ -2797,7 +2799,7 @@ function Shipments() {
               {BCOLS.map(c => (
                 <div key={c.k} title={c.t === "batch" ? "批次级字段: 点合并格按批次修改" : (c.t === "sum" ? "自动 = 本批次各行货值之和" : "")}
                   style={{ padding: "8px 6px", borderRight: `1px solid #2a4a78` }}>
-                  {c.l}{c.t === "sum" && <span style={{ fontWeight: 500, color: "#9FE1CB" }}> 自动</span>}
+                  {c.k === "asin" ? idLabel : c.l}{c.t === "sum" && <span style={{ fontWeight: 500, color: "#9FE1CB" }}> 自动</span>}
                 </div>
               ))}
             </div>
@@ -3602,7 +3604,7 @@ function Shipments() {
               {SHIP_TEXT.concat(SHIP_DATE).concat(SHIP_NUM).map(k => (
                 <div key={k}>
                   <div style={{ fontSize: 11, color: C.sub, marginBottom: 4 }}>
-                    {SHIP_LABEL[k] || k}{k === "product_name" || k === "qty" ? " *" : ""}
+                    {(k === "asin" ? idLabel : SHIP_LABEL[k]) || k}{k === "product_name" || k === "qty" ? " *" : ""}
                     {SHIP_BATCH_FIELDS.includes(k) && <span style={{ marginLeft: 4, fontSize: 10, color: C.faint }}>(批次级)</span>}
                   </div>
                   {SHIP_BATCH_FIELDS.includes(k) ? (
@@ -3616,7 +3618,7 @@ function Shipments() {
                       style={{ width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" }} />
                   ) : (
                     <input value={shipForm[k] || ""} onChange={(e) => setShipForm(s => ({ ...s, [k]: e.target.value }))}
-                      placeholder={SHIP_LABEL[k] || k}
+                      placeholder={(k === "asin" ? idLabel : SHIP_LABEL[k]) || k}
                       style={{ width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" }} />
                   )}
                 </div>
@@ -3952,7 +3954,7 @@ function InventoryStats() {
   // FBC 只有 Cdiscount 走平台仓，亚马逊/ManoMano 没有这套体系 — KK 2026-11-26
   const isCD = platView === "cdiscount";
   const skuOf = (r) => isAmazon ? r.asin : (r.sku || r.asin);
-  const skuHead = isAmazon ? "ASIN" : "SKU";
+  const skuHead = isAmazon ? "ASIN" : (platView === "manomano" ? "EAN" : "SKU");
   // 平台库存(Cdiscount/ManoMano)专属授权: 只有雪梅/诗琪/admin 能改 款式 / SKU / 到仓价
   const canEditPlat = !isAmazon && canEditNameSku;
   const PLAT_EDIT_KEYS = ["product_name", "asin", "sku", "landed_cost"];
