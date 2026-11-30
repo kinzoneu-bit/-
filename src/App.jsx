@@ -10432,7 +10432,9 @@ function Shelf() {
   };
 
   return (
-    <div>
+    <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+      {/* 左列: 货架树。右侧详情展开时这一列自动向左收缩, 不被遮罩盖住 (KK 2026-11-30) */}
+      <div style={{ flex: 1, minWidth: 0 }}>
 {false && (<>
             <SectionTitle t="品牌货架" sub="品牌 → 大类 → 类目，逐层点开。在售 / 还没动 / 不做 / 已调研不做" />
 
@@ -10777,7 +10779,9 @@ function Shelf() {
           </div>
         </div>
       )}
-      {/* 类目侧栏: 在售产品 / 调研报告 / 判断 / 分析 (KK 2026-11-27) */}
+      </div>
+
+      {/* 类目详情: 常驻右侧栏 (不遮罩、不抢焦点), 打开时左列货架自动向左收缩 (KK 2026-11-30) */}
       <CatSidePanel
         cat={sideCat}
         canEditSt={sCatSt}
@@ -10863,30 +10867,34 @@ function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField }) {
   };
 
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", zIndex: 150, display: "flex", justifyContent: "flex-end" }}>
-      <div onClick={(e) => e.stopPropagation()}
-        style={{
-          width: "min(540px, 96vw)", height: "100vh", background: C.bg, borderLeft: `1px solid ${C.line}`,
-          display: "flex", flexDirection: "column", boxShadow: "-16px 0 40px rgba(0,0,0,.5)",
-        }}>
+    <div style={{
+      width: 400, flexShrink: 0, position: "sticky", top: 10,
+      maxHeight: "calc(100vh - 132px)", minHeight: 380,
+      background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10,
+      display: "flex", flexDirection: "column", overflow: "hidden",
+    }}>
         {/* 头部 */}
-        <div style={{ padding: "16px 18px 12px", borderBottom: `1px solid ${C.line}`, background: C.panel, flex: "0 0 auto" }}>
+        <div style={{ padding: "15px 16px 11px", borderBottom: `1px solid ${C.line}`, background: C.panel, flex: "0 0 auto" }}>
           <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 11, color: C.faint, marginBottom: 5 }}>{cat.path}</div>
-              <div style={{ fontSize: 16, fontWeight: 700, color: C.ink, lineHeight: 1.35 }}>{cat.name}</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: C.ink, lineHeight: 1.35 }}>{cat.name}</div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 5, fontSize: 10.5, color: C.faint, flexWrap: "wrap" }}>
+                <span style={{ width: 7, height: 7, borderRadius: 2, background: (SHELF_ST[cat.st] || {}).color || C.faint, display: "inline-block" }} />
+                <span>{(SHELF_ST[cat.st] || {}).label || cat.st}</span>
+                <span>·</span>
+                <span>在售 {selling.length} 款</span>
+                {deepSell > selling.length && <span>· 含子类目 {deepSell} 款</span>}
+              </div>
+              <div style={{ fontSize: 10.5, color: C.faint, marginTop: 5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cat.path}</div>
             </div>
-            <span onClick={onClose} title="关闭 (Esc)"
-              style={{ cursor: "pointer", color: C.sub, fontSize: 20, lineHeight: 1, padding: "0 4px", flex: "0 0 auto" }}>×</span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 9, fontSize: 11 }}>
-            <span style={{ width: 8, height: 8, borderRadius: 2, background: (SHELF_ST[cat.st] || {}).color || C.faint, display: "inline-block" }} />
-            <span style={{ color: C.sub }}>当前：{(SHELF_ST[cat.st] || {}).label || cat.st}</span>
+            <button onClick={onClose} title="收起 (Esc)"
+              style={{ cursor: "pointer", flex: "0 0 auto", fontSize: 11, padding: "3px 9px", borderRadius: 6,
+                background: "transparent", border: `1px solid ${C.line}`, color: C.sub }}>收起</button>
           </div>
         </div>
 
         {/* 内容 */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "14px 18px 24px" }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "14px 15px 22px" }}>
 
           {/* ① 在售产品 */}
           <div style={box}>
@@ -11019,7 +11027,6 @@ function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField }) {
             ))}
           </div>
         </div>
-      </div>
     </div>
   );
 }
