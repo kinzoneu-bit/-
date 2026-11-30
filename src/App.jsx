@@ -10382,13 +10382,11 @@ function Shelf() {
         {subOpen && (
           <div style={{ background: C.bg, borderTop: `1px solid ${C.line}` }}>
             {sub.children && sub.children.length > 0 && renderCatTree(sub.children, subKey, depth + 1)}
-            {subDetail && subDetail.products && subDetail.products.length > 0 ? (
+            {subDetail && subDetail.products && subDetail.products.length > 0 && (
               <div style={{ padding: `8px 16px 14px ${pad + 24}px`, background: C.panel }}>
                 <div style={{ fontSize: 11, color: C.sub, fontWeight: 700, letterSpacing: ".04em", marginBottom: 4 }}>产品</div>
                 {subDetail.products.map((p) => renderProductRow(p, sub.id))}
               </div>
-            ) : (!sub.children || sub.children.length === 0) && (
-              <div style={{ padding: `10px 16px 10px ${pad + 24}px`, fontSize: 11, color: C.faint }}>暂无产品</div>
             )}
           </div>
         )}
@@ -10613,13 +10611,11 @@ function Shelf() {
                                         {c.children && c.children.length > 0 && (() => {
                                           try { return renderCatTree(c.children, ckey, 1); } catch (e) { console.error("cat nested render err:", e); return null; }
                                         })()}
-                                        {detail && detail.products && detail.products.length > 0 ? (
+                                        {detail && detail.products && detail.products.length > 0 && (
                                           <div style={{ padding: '6px 16px 12px 82px', background: C.panel }}>
                                             <div style={{ fontSize: 11, color: C.sub, fontWeight: 700, letterSpacing: '.04em', marginBottom: 4 }}>产品</div>
                                             {detail.products.map((p) => renderProductRow(p, c.id))}
                                           </div>
-                                        ) : (
-                                          <div style={{ padding: '8px 16px 12px 82px', fontSize: 12, color: C.faint }}>暂无产品</div>
                                         )}
                                         {/* 供应商: 显示在产品之后 */}
                                         {detail && detail.suppliers && detail.suppliers.length > 0 && (
