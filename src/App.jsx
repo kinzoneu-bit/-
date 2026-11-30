@@ -3869,6 +3869,8 @@ function InventoryStats() {
   const [filterStore, setFilterStore] = useState("");
   const [filterPlatform, setFilterPlatform] = useState("amazon");   // 默认亚马逊, 保持现有使用习惯不变
   const [storeOpts, setStoreOpts] = useState(["飞鸟","野趣","俊业","乾霖","屿阔","胤顺"]);
+  // 每个店铺当下的在库金额（KK 2026-11-30）：库存件数 × 到仓价，不受店铺筛选影响
+  const [storeMoney, setStoreMoney] = useState({});
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       if (data && data.user) setInvRole(getUserRole(data.user.email || ""));
@@ -3896,9 +3898,22 @@ function InventoryStats() {
       if (error) { setErr(error.message); setRows([]); return; }
       setRows(data || []); setErr("");
       // 拉当前平台的 store 去重: 亚马逊合并 KK 写死的 6 家, 其他平台用库里实际出现过的
-      let qa = supabase.from("inventory").select("store").eq("platform", platView);
+      let qa = supabase.from("inventory").select("store,stock_qty,listed_qty,landed_cost").eq("platform", platView);
+      if (myStores) qa = qa.in("store", myStores);
       qa.then(({ data: all }) => {
         const fromDb = [...new Set((all || []).map(r => r.store).filter(Boolean))];
+        // 各店铺当下在库金额：件数 × 到仓价；条数只数有货的行
+        const agg = {};
+        (all || []).forEach(r => {
+          const st = r.store || "—";
+          const q = Number(r.stock_qty ?? r.listed_qty ?? 0);
+          const o = agg[st] || { count: 0, qty: 0, amt: 0 };
+          if (q > 0) o.count++;
+          o.qty += q;
+          o.amt += q * Number(r.landed_cost || 0);
+          agg[st] = o;
+        });
+        setStoreMoney(agg);
         if (platView !== "amazon") { setStoreOpts(fromDb.sort()); return; }
         setStoreOpts(() => {
           const merged = myStores ? [...new Set([...myStores, ...fromDb.filter(s => myStores.includes(s))])] : [...new Set([...ALL_STORES, ...fromDb])];
@@ -4198,6 +4213,39 @@ function InventoryStats() {
       {err && <div style={{ background: "#b8433a22", border: "1px solid #b8433a", borderRadius: 8, padding: "10px 14px", marginBottom: 10, fontSize: 12, color: "#b8433a" }}>
         读取失败(请先建表 inventory): {err}
       </div>}
+
+      {/* 各店铺当下在库金额（KK 2026-11-30）：件数 × 到仓价，不受店铺筛选影响 */}
+      {(() => {
+        const keys = Object.keys(storeMoney).filter(s => storeMoney[s].qty > 0 || storeMoney[s].count > 0);
+        if (!keys.length) return null;
+        const order = (s) => { const i = ALL_STORES.indexOf(s); return i >= 0 ? i : 99; };
+        const sorted = keys.sort((a, b) => order(a) - order(b) || String(a).localeCompare(String(b)));
+        const tot = sorted.reduce((a, s) => a + storeMoney[s].amt, 0);
+        const totQty = sorted.reduce((a, s) => a + storeMoney[s].qty, 0);
+        return (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, marginBottom: 14 }}>
+            {sorted.map(s => {
+              const v = storeMoney[s];
+              return (
+                <div key={s} style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, padding: "12px 14px" }}>
+                  <div style={{ fontSize: 11, color: C.sub }}>{s}</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: C.ink, marginTop: 2 }}>{v.count} 条 · {v.qty} 件</div>
+                  <div style={{ fontSize: 11, color: v.amt ? C.faint : "#b07414", marginTop: 4 }}>
+                    在库金额 ¥{v.amt.toFixed(2)}{!v.amt && v.qty > 0 ? "（缺到仓价）" : ""}
+                  </div>
+                </div>
+              );
+            })}
+            {sorted.length > 1 && (
+              <div key="__sum" style={{ background: "#1f3a68", border: `1px solid ${C.line}`, borderRadius: 8, padding: "12px 14px" }}>
+                <div style={{ fontSize: 11, color: "#cfe0f5" }}>合计 · {sorted.length} 家店</div>
+                <div style={{ fontSize: 16, fontWeight: 700, color: "#fff", marginTop: 2 }}>{totQty} 件</div>
+                <div style={{ fontSize: 11, color: "#cfe0f5", marginTop: 4 }}>在库金额 ¥{tot.toFixed(2)}</div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 筛选: 店铺 + 仓库/发货批次/款式/ASIN */}
       <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "12px 18px", marginBottom: 14 }}>
