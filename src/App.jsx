@@ -7026,13 +7026,25 @@ function Purchase() {
     return n;
   });
 
+  // 单号以「库里当日实际已用号」为准取下一个空闲号（KK 2026-11-30）
+  // 之前是拿页面已加载的 rows 算，页面数据滞后 / 批量写入后会漏号或撞号，
+  // 导致库中出现 po_no 为空的单。这里改成提交前直接问数据库。
+  const nextPoNo = async () => {
+    const d = new Date();
+    const pre = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+    const { data } = await supabase.from("purchase_records").select("po_no").like("po_no", `${pre}%`).limit(3000);
+    const used = new Set((data || []).map(r => String(r.po_no || "").trim()).filter(Boolean));
+    let n = 1;
+    while (used.has(pre + String(n).padStart(3, "0"))) n++;
+    return pre + String(n).padStart(3, "0");
+  };
   const submitPO = () => {
     const f = form;
     if (!f.order_date) return alert(isRequester ? "请填需求日期" : "请填采购日期");
     if (!String(f.product_name).trim()) return alert("请填产品名称");
     if (!f.qty || Number(f.qty) <= 0) return alert("数量必须大于 0");
-    // 单号在提交这一刻再算一次：表单可能是几分钟前打开的，防止两张单撞同一个号
-    const autoNo = f.id ? (String(f.po_no || "").trim() || null) : genPoNo();
+    // 新建单的号在「确认提交」那一刻实时取，防止两张单撞同一个号
+    const autoNo = f.id ? (String(f.po_no || "").trim() || null) : null;
     // 需求方（cd_promotion）只写「要什么 / 要多少 / 哪个店」，
     // 价格类字段一律不进 payload —— insert 走默认 null，update 不覆盖雪梅已填的价
     const payload = isRequester ? {
@@ -7064,6 +7076,8 @@ function Purchase() {
       requested_by: f.requested_by || meEmail || null,
     };
     askPwd(async () => {
+      // 号为空（新建，或编辑的是历史遗留空号单）就在写库前补一个当天空闲号
+      if (!payload.po_no) payload.po_no = await nextPoNo();
       const { error } = f.id
         ? await supabase.from("purchase_records").update(payload).eq("id", f.id)
         : await supabase.from("purchase_records").insert(payload);
@@ -7374,7 +7388,7 @@ function Purchase() {
                       <div onClick={() => toggle(r.id)} className="prow"
                         style={{ display: "grid", gridTemplateColumns: GRID, borderTop: `1px solid ${C.line}`, background: open ? C.panel2 : (i % 2 ? C.bg : "transparent") }}>
                         <div style={{ ...td, textAlign: "center", color: C.faint, fontSize: 10 }}>{open ? "▾" : "▸"}</div>
-                        <div style={{ ...td, color: C.brand, fontWeight: 600 }}>{r.po_no || "—"}</div>
+                        <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }}>{r.po_no || "未生成"}</div>
                         <div style={{ ...td, color: C.sub }}>{r.order_date || "—"}</div>
                         {/* 采购链路三日期：创建(录入) → 付款 → 入库(实际到仓) */}
                         <div style={{ ...td, color: C.faint, fontSize: 11 }}>{String(r.created_at || "").slice(0, 10) || "—"}</div>
@@ -7637,6 +7651,9 @@ function Purchase() {
                           </div>
 
                           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 10, fontSize: 11, color: C.faint }}>
+                            <span style={{ color: r.po_no ? C.brand : C.watch, fontWeight: 700 }}>
+                              单号 {r.po_no || "未生成"}
+                            </span>
                             <span>币种 {r.currency || "CNY"}</span>
                             <span>货款 {purMoney(r.goods_amount)} · 运费 {purMoney(r.freight)} · 税费 {purMoney(r.tax_amount)}</span>
                             {r.pay_terms ? <span>付款条件 {r.pay_terms}</span> : null}
@@ -7746,9 +7763,9 @@ function Purchase() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
                 {!isRequester && (
                   <div>
-                    <label style={lb}>采购单号 <span style={{ color: C.faint, fontSize: 10 }}>自动生成</span></label>
-                    <input value={form.po_no || (form.id ? "" : genPoNo())} readOnly
-                      title="系统按建单当天生成：YYMMDD + 当日流水（如 261128001）"
+                    <label style={lb}>采购单号 <span style={{ color: C.faint, fontSize: 10 }}>提交时自动生成</span></label>
+                    <input value={form.po_no || (form.id ? "" : "提交后按库内顺序取号")} readOnly
+                      title="系统按建单当天取库里下一个空闲流水：YYMMDD + 当日序号（如 261130001）"
                       style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default", fontWeight: 600, letterSpacing: 0.5 }} />
                   </div>
                 )}
