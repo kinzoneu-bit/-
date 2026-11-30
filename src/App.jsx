@@ -10390,10 +10390,6 @@ function Shelf() {
             ) : (!sub.children || sub.children.length === 0) && (
               <div style={{ padding: `10px 16px 10px ${pad + 24}px`, fontSize: 11, color: C.faint }}>暂无产品</div>
             )}
-            <div onClick={(e) => { e.stopPropagation(); setAddProd({ catId: sub.id }); }}
-              style={{ fontSize: 11, color: C.brand, cursor: "pointer", padding: "5px 16px 8px " + (pad + 24) + "px" }}>
-              + 新增产品
-            </div>
           </div>
         )}
       </div>
@@ -10638,10 +10634,6 @@ function Shelf() {
                                             ))}
                                           </div>
                                         )}
-                                        <div onClick={(e) => { e.stopPropagation(); setAddProd({ catId: c.id }); }}
-                                          style={{ fontSize: 11, color: C.brand, cursor: 'pointer', padding: '5px 16px 10px 82px' }}>
-                                          + 新增产品
-                                        </div>
                                       </div>
                                     )}
                                       </div>
@@ -10819,6 +10811,7 @@ function Shelf() {
         onClose={() => setSideCat(null)}
         onSetSt={sideSaveSt}
         onSaveField={sideSaveField}
+        onAddProduct={(catId) => setAddProd({ catId })}
       />
     </div>
   );
@@ -10827,7 +10820,7 @@ function Shelf() {
 // ── 类目侧栏 ────────────────────────────────────────────────
 // 四块从上到下: ① 在售产品 ② 调研报告外链 ③ 判断选项 ④ 分析记录
 // 交互: 点类目行只展开下一级, 点行尾 › 才开侧栏; 打开时点别的类目是切换内容
-function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField }) {
+function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField, onAddProduct }) {
   const [repForm, setRepForm] = useState(null); // { title, url, verdict, summary }
   const [anaText, setAnaText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -10928,7 +10921,13 @@ function CatSidePanel({ cat, canEditSt, me, onClose, onSetSt, onSaveField }) {
 
           {/* ① 在售产品 */}
           <div style={box}>
-            <div style={lbl}>在售产品</div>
+            <div style={lbl}>
+              在售产品
+              {onAddProduct && (
+                <span onClick={() => onAddProduct(cat.id)}
+                  style={{ marginLeft: "auto", color: C.brand, cursor: "pointer", fontWeight: 600 }}>+ 产品</span>
+              )}
+            </div>
             <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 4 }}>
               <span style={{ fontSize: 30, fontWeight: 800, color: C.brand, lineHeight: 1 }}>{selling.length}</span>
               <span style={{ fontSize: 12, color: C.sub }}>款</span>
