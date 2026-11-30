@@ -9763,6 +9763,15 @@ function StoreMonthly() {
           <div style={{ fontSize: 11.5, color: C.sub, lineHeight: 1.7, marginBottom: 10 }}>
             来源：「店铺运维费用」CD 8 类归集（欧元）。上方只有<b style={{ color: C.ink }}>「平台费用差额」</b>一行进了计算（= 下表合计 − 订单侧已扣），明细本身<b style={{ color: C.ink }}>不重复计入</b>。
           </div>
+          {/* 护栏（KK 2026-11-30）：差额为负 = 账单比订单侧已扣还少 → 账单没结完，本月利润虚高 */}
+          {STORES.length > 0 && cdHasOrders(STORES[0]) && cdDiffEur(STORES[0]) < 0 && (
+            <div style={{ marginBottom: 10, padding: "8px 11px", borderRadius: 7, fontSize: 11.5, lineHeight: 1.7,
+              background: "rgba(224,165,79,.10)", border: "1px solid rgba(224,165,79,.45)", color: C.ink }}>
+              ⚠ <b>本月账单没结完</b>：账单 €{cdBillEur(STORES[0]).toFixed(2)} 比订单侧已扣 €{cdOrdFeeEur(STORES[0]).toFixed(2)} 还少
+              €{Math.abs(cdDiffEur(STORES[0])).toFixed(2)}。差额为负会被「回加」利润，<b>本月利润虚高约 ¥{Math.round(Math.abs(cdDiffEur(STORES[0])) * rate).toLocaleString()}</b>，
+              等 CD 结算单出全再导一次，这个月的数才算数。
+            </div>
+          )}
           <div style={{ overflow: "auto" }}>
             <div style={{ minWidth: 640, display: "grid", gridTemplateColumns: `200px repeat(${STORES.length}, minmax(130px, 1fr))`, border: `1px solid ${C.line}`, borderRadius: 8, overflow: "hidden" }}>
               <div style={{ padding: "8px 10px", fontSize: 11.5, fontWeight: 600, color: "#fff", background: "#1f3a68" }}>类目 (€)</div>
@@ -9805,6 +9814,49 @@ function StoreMonthly() {
               ))}
             </div>
           </div>
+          {/* 平台费用构成 · 占比（KK 2026-11-30）：回答「平台费为什么这么高」——各科目占账单合计的比例 */}
+          {(() => {
+            const s0 = STORES[0];
+            const tot = cdBillEur(s0);
+            if (!tot) return null;
+            const items = cdCatUnion.map(c => ({ c, v: cdBillCats(s0)[c] || 0 }))
+              .filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+            return (
+              <div style={{ marginTop: 14, borderTop: `1px solid ${C.line}`, paddingTop: 12 }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 9 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700 }}>费用构成 · 占比</span>
+                  <span style={{ fontSize: 10.5, color: C.faint }}>{s0}｜当月账单合计 €{tot.toFixed(2)}</span>
+                </div>
+                {/* 一条堆叠色带，长度 = 占比 */}
+                <div style={{ display: "flex", height: 9, borderRadius: 5, overflow: "hidden", marginBottom: 11 }}>
+                  {items.map((x, i) => (
+                    <div key={x.c} title={`${x.c} ${(x.v / tot * 100).toFixed(1)}%`}
+                      style={{ width: `${x.v / tot * 100}%`, background: BATCH_PALETTE[i % BATCH_PALETTE.length] }} />
+                  ))}
+                </div>
+                <div style={{ display: "grid", gap: 7 }}>
+                  {items.map((x, i) => {
+                    const pct = x.v / tot * 100;
+                    const col = BATCH_PALETTE[i % BATCH_PALETTE.length];
+                    return (
+                      <div key={x.c} style={{ display: "grid", gridTemplateColumns: "160px 92px 58px 1fr 88px", alignItems: "center", gap: 10, fontSize: 11.5 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, color: C.ink }}>
+                          <i style={{ width: 8, height: 8, borderRadius: 2, background: col, display: "inline-block", flex: "0 0 auto" }} />
+                          <span title={OPS_CD_HINT[x.c] || ""}>{x.c}</span>
+                        </div>
+                        <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: C.ink }}>€{x.v.toFixed(2)}</div>
+                        <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: C.brand, fontWeight: 700 }}>{pct.toFixed(1)}%</div>
+                        <div style={{ height: 6, background: "#243039", borderRadius: 3, overflow: "hidden" }}>
+                          <i style={{ display: "block", height: "100%", width: `${pct}%`, background: col }} />
+                        </div>
+                        <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: C.sub }}>≈¥{Math.round(x.v * rate).toLocaleString()}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
