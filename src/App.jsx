@@ -5651,7 +5651,11 @@ function OrderRecords() {
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
     { k: "gross_profit", l: "毛利¥", w: 80, t: "money", hl: true },
     { k: "gross_margin", l: "毛利率", w: 58, t: "pct" },
-    { k: "refund", l: "退款", w: 80 },
+    // 是否退款 / 是否可售 — KK 2026-12-02：退款由云端每日读订单状态自动标记；可售由运营在「退款核实」人工标记
+    { k: "refund", l: "是否退款", w: 68 },
+    ...(view.some(r => (r.platform || "amazon") === "cdiscount")
+      ? [{ k: "refund_saleable", l: "是否可售", w: 82, tip: "可售=货值冲回；不可售=全损；待核实=运营还没标" }]
+      : []),
     { k: "email_sent", l: "邮件", w: 38 },
     // Cdiscount 无索评体系 → 「索评」列不显示；仅当视图里出现非 Cdiscount 订单(亚马逊 Excel 导入)时才带出 (KK 2026-11-26)
     ...(view.some(r => (r.platform || "amazon") !== "cdiscount")
@@ -5724,10 +5728,14 @@ function OrderRecords() {
     if (c.k === "product" && (r.platform || "amazon") === "cdiscount") {
       return cnMap[r.plat_sku] || r.product || "—";
     }
-    // 退款：有金额显示金额，只有标记显示「是」
-    if (c.k === "refund") {
+    // 是否退款：云端每日读订单状态自动标记（是/否），退款金额放 tooltip
+    if (c.k === "refund") return isRefund(r) ? "是" : "否";
+    // 是否可售：运营在「退款核实」人工标记；未退款不显示
+    if (c.k === "refund_saleable") {
       if (!isRefund(r)) return "—";
-      return (r.refund_amt ? eur(r.refund_amt) : (String(r.refund || "") === "是" ? "是" : "—"));
+      if (r.refund_saleable === true) return "可售";
+      if (r.refund_saleable === false) return "不可售";
+      return "待核实";
     }
     // FBC 运费：按库存标准费预估（fbc_src=std），运营回传实际扣款后为实值 — KK 2026-12-02 去掉「≈」
     if (c.k === "fbc_fee") {
@@ -5864,9 +5872,17 @@ function OrderRecords() {
                   const refLoss = refRows.reduce((a, r) => a + Number(r.refund_loss || 0), 0);
                   const nRefuse = refRows.filter(isRefused).length;
                   const nSeller = refRows.length - nRefuse;
-                  // 显示净损失（人民币）——这样「到手¥ − 到仓价¥ − 退款损失 = 毛利¥」能直接对上
+                  // 格子只显示退款单数，金额/净损失放 tooltip — KK 2026-12-02
                   return <div key={c.k} title={`${refRows.length} 单退款（卖家退款 ${nSeller} 全损 / 拒收 ${nRefuse} 只损运费）· 客户退款合计 ${eur(refAmt)} · 净损失 ${money(refLoss)}`}
-                    style={{ textAlign: "right", color: refRows.length ? C.ref : C.faint, ...bd }}>{refRows.length ? money(refLoss) : "—"}</div>;
+                    style={{ textAlign: "right", color: refRows.length ? C.ref : C.faint, ...bd }}>{refRows.length ? refRows.length + " 单" : "—"}</div>;
+                }
+                if (c.k === "refund_saleable") {
+                  const refRows = view.filter(isRefund);
+                  const nYes = refRows.filter(r => r.refund_saleable === true).length;
+                  const nNo = refRows.filter(r => r.refund_saleable === false).length;
+                  const nPend = refRows.length - nYes - nNo;
+                  return <div key={c.k} title={`可售 ${nYes} · 不可售 ${nNo} · 待核实 ${nPend}`}
+                    style={{ textAlign: "right", color: nPend ? C.watch : C.faint, ...bd }}>{refRows.length ? (nPend ? "待核 " + nPend : "已核完") : "—"}</div>;
                 }
                 // 到仓价列存的是单价，合计必须 × 数量，且不含退款行（退款货值走退款损失）
                 if (c.k === "landed_cost") return <div key={c.k} title="已售商品成本 = 到仓价单价 × 数量（不含退款行，退款货值另计）" style={{ textAlign: "right", color: C.ink, ...bd }}>{money(costSum)}</div>;
@@ -5900,8 +5916,12 @@ function OrderRecords() {
                       borderRight: `1px solid ${C.line}`,
                       // 退款列已是金额(€)，右对齐才和统计行一致 —— 原来左对齐会与合计行错位 (KK 2026-11-26)
                       textAlign: ["idx", "order_date", "order_no", "region", "product", "sku", "email_sent", "review_asked"].includes(c.k) ? "left" : "right",
-                      fontWeight: rRef && (c.k === "refund" || c.hl) ? 700 : (c.hl ? 600 : 400),
-                      color: c.hl ? (rRef ? C.ref : C.brand) : (c.k === "idx" ? C.faint : (c.k === "refund" ? (rRef ? C.ref : C.faint) : C.ink)),
+                      fontWeight: rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400),
+                      color: c.hl ? (rRef ? C.ref : C.brand)
+                        : c.k === "idx" ? C.faint
+                        : c.k === "refund" ? (rRef ? C.ref : C.faint)
+                        : c.k === "refund_saleable" ? (!rRef ? C.faint : r.refund_saleable === true ? C.brand : r.refund_saleable === false ? C.ref : C.watch)
+                        : C.ink,
                     }}>
                     {cellOf(c, r, i)}
                   </div>
