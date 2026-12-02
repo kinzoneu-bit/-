@@ -7924,7 +7924,8 @@ function StoreOtherExpense() {
   const YEARS = Array.from({ length: 6 }, (_, i) => cur.getFullYear() - 3 + i);
   const MONTHS = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0"));
   const [ym, setYm] = useState(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`);
-  const [storeFilter, setStoreFilter] = useState("");       // "" = 全部店铺
+  const [platformFilter, setPlatformFilter] = useState("amazon");   // 平台细分 (KK 2026-12-02): 先选平台, 再选店铺
+  const [storeFilter, setStoreFilter] = useState("");       // "" = 全部店铺（当前平台内）
   const [list, setList] = useState([]);                     // 当月明细 { key, id, date, store, item, amount }
   const [dirty, setDirty] = useState({});
   const [removed, setRemoved] = useState([]);
@@ -7945,14 +7946,16 @@ function StoreOtherExpense() {
   }, []);
   const canEdit = !!role;   // 全部成员可写 — KK 2026-09-17 定
   // ⚠️ 必须放在 role 的 useState 声明之后 (否则 TDZ: Cannot access 'role' before initialization → 整页白屏)
-  const STORES = (role && ROLE_STORES[role]) || OPS_FIXED_STORES;   // 黄丹(采购)只见三家 — KK 2026-09-18
   const myStores = (role && ROLE_STORES[role]) || null;
+  // 平台 → 店铺两级联动 (KK 2026-12-02): 先选平台, 店铺下拉只给该平台的账号; 黄丹(采购)在亚马逊内仍只三家
+  const PLAT_STORES = PLAT_ACCOUNTS[platformFilter] || OPS_FIXED_STORES;
+  const STORES = myStores ? PLAT_STORES.filter(s => myStores.includes(s)) : PLAT_STORES;
 
   const load = () => {
     const start = `${ym}-01`;
     const [yy, mm] = ym.split("-").map(Number);
     const end = `${mm === 12 ? yy + 1 : yy}-${String(mm === 12 ? 1 : mm + 1).padStart(2, "0")}-01`;
-    let q = supabase.from("store_other_expense").select("*").gte("exp_date", start).lt("exp_date", end);
+    let q = supabase.from("store_other_expense").select("*").gte("exp_date", start).lt("exp_date", end).eq("platform", platformFilter);
     if (myStores) q = q.in("store", myStores);
     q.order("exp_date")
       .then(({ data, error }) => {
@@ -7960,7 +7963,7 @@ function StoreOtherExpense() {
         else {
           setErr("");
           setList((data || []).map(r => ({
-            key: `id:${r.id}`, id: r.id, date: r.exp_date || "", store: r.store || "",
+            key: `id:${r.id}`, id: r.id, date: r.exp_date || "", store: r.store || "", platform: r.platform || platformFilter,
             item: r.item || "",
             amount: (r.amount === null || r.amount === undefined) ? "" : Number(r.amount),
           })));
@@ -7971,8 +7974,10 @@ function StoreOtherExpense() {
   // 角色取回后才拉数 (黄丹只会拉到三家, 不闪现其他店) — KK 2026-09-18
   useEffect(() => {
     if (!roleReady) return;
-    setDirty({}); setRemoved([]); setList([]); setLoaded(false); load();
-  }, [ym, roleReady]);
+    setDirty({}); setRemoved([]); setList([]); setLoaded(false);
+    setStoreFilter("");   // 切平台/月份重置店铺筛选, 防止选中别的平台的店
+    load();
+  }, [ym, platformFilter, roleReady]);
 
   const setField = (key, field, v) => {
     setList(p => p.map(r => (r.key === key ? { ...r, [field]: v } : r)));
@@ -7982,8 +7987,8 @@ function StoreOtherExpense() {
     const today = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
     const def = today.slice(0, 7) === ym ? today : `${ym}-01`;
     const key = `new:${Date.now()}`;
-    // 新增行默认带上当前筛选的分店; 若为「全部店铺」则默认第一家
-    setList(p => [...p, { key, id: null, date: def, store: storeFilter || STORES[0], item: "", amount: "" }]);
+    // 新增行默认带上当前平台和筛选的分店; 若为「全部店铺」则默认第一家
+    setList(p => [...p, { key, id: null, date: def, store: storeFilter || STORES[0] || "", platform: platformFilter, item: "", amount: "" }]);
     setDirty(p => ({ ...p, [key]: true }));
   };
   const delRow = (r) => {
@@ -8025,13 +8030,13 @@ function StoreOtherExpense() {
     }
     if (!errMsg) for (const r of pendingUpd) {
       const { error } = await supabase.from("store_other_expense")
-        .update({ exp_date: r.date, store: String(r.store).trim(), item: String(r.item).trim(), amount: Number(r.amount || 0) })
+        .update({ exp_date: r.date, store: String(r.store).trim(), platform: platformFilter, item: String(r.item).trim(), amount: Number(r.amount || 0) })
         .eq("id", r.id);
       if (error) { errMsg = error.message; break; }
     }
     if (!errMsg) for (const r of pendingNew) {
       const { error } = await supabase.from("store_other_expense")
-        .insert({ exp_date: r.date, store: String(r.store).trim(), item: String(r.item).trim(), amount: Number(r.amount || 0) });
+        .insert({ exp_date: r.date, store: String(r.store).trim(), platform: platformFilter, item: String(r.item).trim(), amount: Number(r.amount || 0) });
       if (error) { errMsg = error.message; break; }
     }
     setSaving(false); setPwdOpen(false); setPwd(""); setPwdErr("");
@@ -8052,7 +8057,7 @@ function StoreOtherExpense() {
         <div>
           <div style={{ fontSize: 14, fontWeight: 700 }}>店铺其他费用</div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
-            按店铺逐条明细 · 日期 / 店铺 / 项目明细 / 费用(¥) · 每月独立 · {!canEdit ? "只读" : "改动改完点底部「确认提交」输密码入库"}
+            先选平台再选店铺 · 日期 / 店铺 / 项目明细 / 费用(¥) · 每月独立 · {!canEdit ? "只读" : "改动改完点底部「确认提交」输密码入库"}
           </div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -8061,10 +8066,14 @@ function StoreOtherExpense() {
           )}
           <span style={{ fontSize: 11, color: C.faint }}>共 {view.length} 条</span>
           <span style={{ fontSize: 12, color: C.brand, fontWeight: 700, padding: "4px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
-            {storeFilter || "全部店铺"} 合计 ¥{viewSum.toFixed(2)}
+            {PLATFORM_LABEL[platformFilter]} · {storeFilter || "全部店铺"} 合计 ¥{viewSum.toFixed(2)}
           </span>
-          {/* 分店栏: 按 6 家店筛选分类 */}
-          <span style={{ fontSize: 12, color: C.sub }}>分店:</span>
+          {/* 平台 → 店铺 两级筛选 (KK 2026-12-02) */}
+          <span style={{ fontSize: 12, color: C.sub }}>平台:</span>
+          <select value={platformFilter} onChange={e => setPlatformFilter(e.target.value)} style={selStyle}>
+            {PLATFORMS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+          </select>
+          <span style={{ fontSize: 12, color: C.sub }}>店铺:</span>
           <select value={storeFilter} onChange={e => setStoreFilter(e.target.value)} style={selStyle}>
             <option value="">全部店铺</option>
             {STORES.map(s => <option key={s} value={s}>{s}</option>)}
@@ -8089,7 +8098,7 @@ function StoreOtherExpense() {
 
       {(!loaded || !roleReady) && <div style={{ padding: 30, textAlign: "center", color: C.faint }}>加载中…</div>}
 
-      {/* 全部店铺视图: 6 家分店小计一览 */}
+      {/* 全部店铺视图: 当前平台各分店小计一览 */}
       {loaded && roleReady && !storeFilter && list.length > 0 && (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
           {byStore.map(b => (
@@ -8157,7 +8166,7 @@ function StoreOtherExpense() {
 
             {view.length === 0 && (
               <div style={{ padding: "40px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
-                {ym} {storeFilter ? `${storeFilter} ` : ""}暂无店铺其他费用{canEdit ? "，点右上「+ 新增一行」开始录入" : ""}
+                {ym} {PLATFORM_LABEL[platformFilter]} {storeFilter ? `· ${storeFilter} ` : ""}暂无店铺其他费用{canEdit ? "，点右上「+ 新增一行」开始录入" : ""}
               </div>
             )}
 
