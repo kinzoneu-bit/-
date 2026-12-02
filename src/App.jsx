@@ -8248,7 +8248,7 @@ const OPS_CATS = ["网络IP费用", "广告", "仓储", "长期仓储", "erp", "
 // 「订单级」三项(佣金/配送履约/生产者延伸)在 CD 账单里也是逐单扣款，归集表同样统计，
 //   但系统里订单记录已按单记录：这里录入仅用于「与账单核对」，不要在毛利核算里重复叠加
 const OPS_CATS_CD = [
-  "店铺月租",           // Abonnement
+  "平台月费/服务费",    // Abonnement（KK 2026-12-02 由「店铺月租」改名）
   "平台佣金",           // Commission produit − Avoir de commission
   "平台服务费",         // Facture service(无标签) + Frais de gestion + Facilités − Remboursement service
   "配送履约费",         // expédition + frais de port + prestation − 返还
@@ -8261,7 +8261,7 @@ const OPS_CATS_CD = [
 const OPS_CD_ORDER_CATS = ["平台佣金", "配送履约费", "生产者延伸费"];
 // 类目 → 原始账单科目组成（页面上做副标题，方便跟结算单逐行核对）
 const OPS_CD_HINT = {
-  "店铺月租": "Abonnement",
+  "平台月费/服务费": "Abonnement",
   "平台佣金": "Commission produit − Avoir de commission",
   "平台服务费": "Facture service + Frais de gestion + Facilités − Remboursement service",
   "配送履约费": "expédition + frais de port + prestation − 返还",
@@ -8412,7 +8412,7 @@ function CostBook() {
     fbc_fee: ord.fbc, eco_tax: ord.eco, refund_loss: ord.loss,
   };
   // 店铺级金额：取运维费用当月已录入（¥）；key 对齐 cost_items.code
-  // Cdiscount 名目（2026-11-28 改 8 类归集口径）：店铺月租 / 平台佣金 / 平台服务费 / 配送履约费 / 仓储 / 广告 / 生产者延伸费 / 其他平台费用(兜底)
+  // Cdiscount 名目（2026-11-28 改 8 类归集口径）：平台月费/服务费 / 平台佣金 / 平台服务费 / 配送履约费 / 仓储 / 广告 / 生产者延伸费 / 其他平台费用(兜底)
   // 旧名（仓储费/入库费用/弃置费用/广告费/平台月租/服务订阅…）保留在后面做兼容，防历史行取不到
   const pick = (...names) => { for (const n of names) if (storeCost[n] !== undefined) return storeCost[n]; return undefined; };
   const STORE_AMT = {
@@ -8422,7 +8422,9 @@ function CostBook() {
     return_handling: pick("退货处置费", "亚马逊物流客户退货费(非服装和非鞋类)"),
     destruction: pick("销毁费", "弃置费用"),
     removal: pick("撤仓运费"),
-    subscription: pick("店铺月租", "平台服务费", "平台月租", "服务订阅"),
+    // 平台月费/服务费 = 原「店铺月租」；「平台服务费」是 CD 的独立类目，不能再当它的别名（否则串项，KK 2026-12-02）
+    subscription: pick("平台月费/服务费", "店铺月租", "平台月租", "服务订阅"),
+    platform_service: pick("平台服务费"),
     ads: pick("广告", "广告费"),
     penalty: pick("平台罚款", "其他平台费用(兜底)"),
     fx: pick("汇兑手续费"),
@@ -9375,11 +9377,11 @@ function StoreMonthly() {
   const opsCost = (store) => {
     if (!opsRows.some(r => r.store === store)) return 0;
     // 只统计运维费用页面定义的标准类别 —— 历史遗留的变体类别名不计入, 防虚增 (KK 2026-09-19)
-    // CD 自 2026-11-28 起按 CD 账单 8 类归集口径记账（店铺月租/平台佣金/平台服务费/配送履约费/仓储/广告/生产者延伸费/其他），需按行所属平台取对应类目表；
+    // CD 自 2026-11-28 起按 CD 账单 8 类归集口径记账（平台月费/服务费/平台佣金/平台服务费/配送履约费/仓储/广告/生产者延伸费/其他），需按行所属平台取对应类目表；
     // 亚马逊 / ManoMano 仍走 OPS_CATS，口径不变
     // CD 口径（KK 2026-11-30 定版）：月度核算的「收入」直接取订单毛利合计，
     //   而毛利里已经扣过佣金 / 配送履约 / 生产者延伸费三项 → 运维费用里这三类只用于账单核对，
-    //   不能再进成本，否则重复扣两遍。剩下真正要扣的是「店铺月租 + 仓储 + 广告 + 兜底」。
+    //   不能再进成本，否则重复扣两遍。剩下真正要扣的是「平台月费/服务费 + 仓储 + 广告 + 兜底」。
     const catOK = (r) => (r.platform === "cdiscount"
       ? OPS_CATS_CD.includes(r.category) && !OPS_CD_ORDER_CATS.includes(r.category)
       : OPS_CATS.includes(r.category));
