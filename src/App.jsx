@@ -5642,6 +5642,10 @@ function OrderRecords() {
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
       : []),
     { k: "eco_tax", l: "环保金", w: 56, t: "eur" },
+    // 退货处理费：客户退货入仓时才发生，月底账单回填 — KK 2026-12-02
+    ...(view.some(r => (r.platform || "amazon") === "cdiscount")
+      ? [{ k: "return_fee", l: "退货处理费", w: 78, t: "eur", tip: "退货入仓时平台收取，月底账单回填；未退货为 —" }]
+      : []),
     { k: "net_revenue", l: "到手", w: 78, t: "eur" },
     { k: "converted", l: "到手¥", w: 84, t: "money" },
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
@@ -5657,7 +5661,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "service_fee", "fbc_fee", "eco_tax", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "service_fee", "fbc_fee", "eco_tax", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -5725,10 +5729,10 @@ function OrderRecords() {
       if (!isRefund(r)) return "—";
       return (r.refund_amt ? eur(r.refund_amt) : (String(r.refund || "") === "是" ? "是" : "—"));
     }
-    // FBC 运费：按库存标准费预估的加 ≈，运营回传实际扣款的显示实值
+    // FBC 运费：按库存标准费预估（fbc_src=std），运营回传实际扣款后为实值 — KK 2026-12-02 去掉「≈」
     if (c.k === "fbc_fee") {
       if (r.fbc_fee === null || r.fbc_fee === undefined || r.fbc_fee === "") return "—";
-      return eur(r.fbc_fee) + (r.fbc_src === "std" ? " ≈" : "");
+      return eur(r.fbc_fee);
     }
     const v = r[c.k];
     if (c.t === "money") return money(v);
