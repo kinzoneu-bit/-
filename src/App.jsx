@@ -5616,6 +5616,32 @@ function OrderRecords() {
   const monthOpts = Array.from(new Set(rows.map(r => String(r.order_date || "").slice(0, 7)).filter(Boolean))).sort().reverse();
   const nOrders = new Set(view.map(r => r.order_no || r.ext_ref)).size;
   const nSkus = new Set(view.map(r => r.plat_sku || r.sku).filter(Boolean)).size;
+  // ---- ManoMano 收费口径（与 CD 完全独立）— KK 2026-12-03 ----
+  // Mano 接口不返回佣金/配送费（试过 20+ 端点全 404），只有「税后收入」。
+  // 自发货单：无处理费、无 FBC、无环保金 → 平台只抽佣金。
+  // 佣金按合同费率 15% 暂估（基数 = 去税收入 HT，VAT 不抽成）；拿到月结账单后覆盖为真值。
+  const MANO_COMM_RATE = 0.15;
+  const isMano = (r) => (r.platform || "") === "manomano";
+  const nullNum = (v) => v === null || v === undefined || v === "";
+  const rowRate = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
+  const manoComm = (r) => nullNum(r.commission_amt)
+    ? Number((Number(r.revenue_ht || 0) * MANO_COMM_RATE).toFixed(2))
+    : Number(r.commission_amt);
+  // Mano 的 net_revenue 是平台回传的税后收入、还没扣佣金 → 扣掉预估佣金才是真「到手」
+  const netEurOf = (r) => {
+    if (!isMano(r)) return Number(r.net_revenue || 0);
+    const ht = Number(r.revenue_ht || 0);
+    return nullNum(r.commission_amt) ? Number((ht - manoComm(r)).toFixed(2)) : Number(r.net_revenue || 0);
+  };
+  const convOf = (r) => isMano(r)
+    ? Number((netEurOf(r) * rowRate(r)).toFixed(2))
+    : Number(r.converted || 0);
+  // 毛利 = 到手¥ − 到仓价¥ × 数量；库里为空（新同步的 Mano 单）时现场算，不让它显示 0
+  const gpOf = (r) => {
+    if (!nullNum(r.gross_profit)) return Number(r.gross_profit);
+    if (!isMano(r)) return null;
+    return Number((convOf(r) - Number(r.landed_cost || 0) * Number(r.qty || 1)).toFixed(2));
+  };
   // 列宽总预算约 1420px — 财务口径的合计值最长 11 个字符(¥134,454.79)，按合计值定宽才不会挤成一团
   // 文字型三列（订单号/产品/sku）用 minmax + fr，宽屏自动吃掉余量，窄屏也不会撑破
   const OC = [
@@ -5635,7 +5661,7 @@ function OrderRecords() {
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     { k: "vat_amount", l: "VAT", w: 72, t: "eur" },
     { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
-    { k: "commission_amt", l: "佣金", w: 72, t: "eur" },
+    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 接口无佣金，按合同费率 15%（HT 基数）暂估，账单回传后覆盖" },
     { k: "service_fee", l: "处理费", w: 64, t: "eur" },
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
@@ -5651,16 +5677,9 @@ function OrderRecords() {
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
     { k: "gross_profit", l: "毛利¥", w: 80, t: "money", hl: true },
     { k: "gross_margin", l: "毛利率", w: 58, t: "pct" },
-    // 是否退款 / 是否可售 — KK 2026-12-02：退款由云端每日读订单状态自动标记；可售由运营在「退款核实」人工标记
-    { k: "refund", l: "是否退款", w: 68 },
-    ...(view.some(r => (r.platform || "amazon") === "cdiscount")
-      ? [{ k: "refund_saleable", l: "是否可售", w: 82, tip: "可售=货值冲回；不可售=全损；待核实=运营还没标" }]
-      : []),
-    { k: "email_sent", l: "邮件", w: 38 },
-    // Cdiscount 无索评体系 → 「索评」列不显示；仅当视图里出现非 Cdiscount 订单(亚马逊 Excel 导入)时才带出 (KK 2026-11-26)
-    ...(view.some(r => (r.platform || "amazon") !== "cdiscount")
-      ? [{ k: "review_asked", l: "索评", w: 38 }]
-      : []),
+    // 是否退款 → 统一叫「退货」；是否可售所有平台都显示（Mano 后续有退货也要能标）— KK 2026-12-03
+    { k: "refund", l: "退货", w: 60, tip: "该单是否退货/退款：云端每日读平台订单状态自动标记；退款金额与净损失见悬停" },
+    { k: "refund_saleable", l: "是否可售", w: 76, tip: "退回的货能不能再卖：可售=货值冲回，不可售=全损，待核实=运营还没标" },
   ];
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
@@ -5742,6 +5761,15 @@ function OrderRecords() {
       if (r.fbc_fee === null || r.fbc_fee === undefined || r.fbc_fee === "") return "—";
       return eur(r.fbc_fee);
     }
+    // ManoMano：佣金按 15% 暂估、到手与毛利现场算（库里为空也一定有数）— KK 2026-12-03
+    if (isMano(r) && c.k === "commission_amt") return eur(manoComm(r));
+    if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
+    if (isMano(r) && c.k === "converted") return money(convOf(r));
+    if (isMano(r) && c.k === "gross_profit") { const g = gpOf(r); return g === null ? "—" : money(g); }
+    if (isMano(r) && c.k === "gross_margin") {
+      const g = gpOf(r), base = Number(r.revenue_ttc || 0) * rowRate(r);
+      return (g === null || !(base > 0)) ? "—" : (g / base * 100).toFixed(2) + "%";
+    }
     const v = r[c.k];
     if (c.t === "money") return money(v);
     if (c.t === "eur") return eur(v);
@@ -5752,10 +5780,11 @@ function OrderRecords() {
   // 正常销售口径：退款单的售价/各项费用已在下单时结算又被冲回，混进合计会让「售价−费用=到手」对不上 (KK 2026-11-26)
   const sumOK = (k) => view.reduce((s, r) => (isRefund(r) ? s : s + Number(r[k] || 0)), 0);
   // 毛利率 = 毛利总额 ÷ 营业额总额，一次相除。不做逐行平均、不做分层加权（KK 2026-11-26 定）
-  const gpSum = sum("gross_profit");
-  const convSum = sum("converted");
-  const netSum = sum("net_revenue");
-  const fxAvg = netSum > 0 ? convSum / netSum : 7.2;   // 各行汇率可能不同，用整体反推
+  // Mano 行走 gpOf/convOf（佣金预估），CD 行走库值，两者在这里合流 — KK 2026-12-03
+  const gpSum = view.reduce((s, r) => s + Number(gpOf(r) || 0), 0);
+  const convSum = view.reduce((s, r) => (isRefund(r) ? s : s + convOf(r)), 0);
+  const netEurSum = view.reduce((s, r) => (isRefund(r) ? s : s + netEurOf(r)), 0);
+  const fxAvg = sum("net_revenue") > 0 ? sum("converted") / sum("net_revenue") : 7.2;   // 各行汇率可能不同，用整体反推
   // 营业额只算正常销售单：退款单售价已全额退回，放进分母会把毛利率压低 (KK 2026-11-26)
   const ttcCny = sumOK("revenue_ttc") * fxAvg;
   const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
@@ -5888,7 +5917,11 @@ function OrderRecords() {
                 if (c.k === "landed_cost") return <div key={c.k} title="已售商品成本 = 到仓价单价 × 数量（不含退款行，退款货值另计）" style={{ textAlign: "right", color: C.ink, ...bd }}>{money(costSum)}</div>;
                 if (OC_SUM.includes(c.k)) {
                   // 毛利要含退款损失（退款行的 gross_profit 就是净损失）；其余列都是正常销售口径
-                  const v = c.k === "gross_profit" ? sum(c.k) : sumOK(c.k);
+                  // Mano 行的到手与毛利可能来自前端估算 → 统一用汇总函数，不从字段直读 — KK 2026-12-03
+                  const v = c.k === "gross_profit" ? gpSum
+                    : c.k === "converted" ? convSum
+                    : c.k === "net_revenue" ? netEurSum
+                    : sumOK(c.k);
                   return <div key={c.k} style={{ textAlign: "right", color: c.hl ? C.brand : C.ink, ...bd }}>{c.t === "eur" ? eur(v) : money(v)}</div>;
                 }
                 return <div key={c.k} style={bd} />;
@@ -5915,7 +5948,7 @@ function OrderRecords() {
                       padding: "8px 6px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                       borderRight: `1px solid ${C.line}`,
                       // 退款列已是金额(€)，右对齐才和统计行一致 —— 原来左对齐会与合计行错位 (KK 2026-11-26)
-                      textAlign: ["idx", "order_date", "order_no", "region", "product", "sku", "email_sent", "review_asked"].includes(c.k) ? "left" : "right",
+                      textAlign: ["idx", "order_date", "order_no", "region", "product", "sku"].includes(c.k) ? "left" : "right",
                       fontWeight: rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400),
                       color: c.hl ? (rRef ? C.ref : C.brand)
                         : c.k === "idx" ? C.faint
