@@ -5826,10 +5826,10 @@ function OrderRecords() {
             );
           })()}
           <span title="客户实际支付总额（含 VAT），按各单汇率折人民币" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
-            营业额 ¥{money(ttcCny)}
+            营业额 {money(ttcCny)}
           </span>
           <span title="营业额 − 平台各费 − 到仓价 − 退款损失" style={{ fontSize: 12, color: C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
-            毛利 ¥{money(gpSum)}
+            毛利 {money(gpSum)}
           </span>
           <span title="毛利率 = 毛利总额 ÷ 营业额总额" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             毛利率 {gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}
