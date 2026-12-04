@@ -6939,7 +6939,7 @@ function POInlineEditor({ r, onSubmit, payOpts }) {
   const qty = Number(r.qty) || 0;
   const storeList = (payOpts && payOpts.length ? payOpts : PUR_PAY_ENTITIES);
   const snap = () => ({
-    store: r.store || "",
+    store: r.store || "", order_date: r.order_date ? String(r.order_date).slice(0, 10) : "",
     unit_price: r.unit_price ?? "", freight: r.freight ?? "", tax_amount: r.tax_amount ?? "",
     currency: r.currency || "CNY", pay_date: r.pay_date || "", warehouse_in_date: r.warehouse_in_date || "",
     pay_terms: r.pay_terms || "", tracking_no: r.tracking_no || "", note: r.note || "",
@@ -6960,8 +6960,7 @@ function POInlineEditor({ r, onSubmit, payOpts }) {
   const lbl = { display: "block", fontSize: 10.5, color: "#5b6b7c", marginBottom: 3, whiteSpace: "nowrap" };
   // 付款体系并进来当第一格（KK 2026-12-04）：原来是弹窗里的字段，现在展开行直接改
   const g7 = { display: "grid", gridTemplateColumns: "104px repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
-  const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
-  const g3 = { display: "grid", gridTemplateColumns: "110px minmax(0, 1fr) minmax(0, 1fr)", gap: 8 };
+  const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8, marginBottom: 8 };  const g3 = { display: "grid", gridTemplateColumns: "110px minmax(0, 1fr) minmax(0, 1fr)", gap: 8 };
 
   const save = async () => {
     setBusy(true);
@@ -7010,11 +7009,11 @@ function POInlineEditor({ r, onSubmit, payOpts }) {
       </div>
 
       <div style={g5}>
+        <div><label style={lbl} title="表格「链路日期」第一行（采）就是这个">采购日期</label><input type="date" value={d.order_date} onChange={e => set("order_date", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>付款日期</label><input type="date" value={d.pay_date} onChange={e => set("pay_date", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>入库日期</label><input type="date" value={d.warehouse_in_date} onChange={e => set("warehouse_in_date", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>付款条件</label><input value={d.pay_terms} onChange={e => set("pay_terms", e.target.value)} placeholder="全款 / 30% 定金" style={ip} /></div>
         <div><label style={lbl}>备注</label><input value={d.note} onChange={e => set("note", e.target.value)} style={ip} /></div>
-        <div />
       </div>
 
       {/* 线上线下 / 1688单号 / 物流单号（KK 2026-12-04）：选「线下」时 1688 单号自动置灰不可填 */}
@@ -7295,6 +7294,7 @@ function Purchase() {
     const total = +(goods + n(f.freight) + n(f.tax_amount)).toFixed(2);
     const base = {
       store: f.store || null,
+      order_date: f.order_date || null,
       unit_price: f.unit_price === "" ? null : n(f.unit_price),
       goods_amount: goods, freight: n(f.freight), tax_amount: n(f.tax_amount), total_amount: total,
       currency: f.currency || "CNY",
@@ -8024,7 +8024,11 @@ function Purchase() {
                       style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default", fontWeight: 600, letterSpacing: 0.5 }} />
                   </div>
                 )}
-                <div><label style={lb}>{isRequester ? "需求日期 *" : "采购日期 *"}</label><input type="date" value={form.order_date} onChange={e => setF("order_date", e.target.value)} style={inp} /></div>
+                <div><label style={lb}>{isRequester ? "需求日期 *" : "采购日期 *"}{form.id ? <span style={{ color: C.faint, fontSize: 10 }}> 展开行里改</span> : ""}</label>
+                  <input type="date" value={form.order_date} onChange={e => setF("order_date", e.target.value)} disabled={!!form.id}
+                    title={form.id ? "已挪到列表展开行的日期行，这里只显示当前值" : ""}
+                    style={form.id ? { ...inp, background: C.panel2, color: C.sub, cursor: "default" } : inp} />
+                </div>
                 <div><label style={lb}>付款体系{form.id ? <span style={{ color: C.faint, fontSize: 10 }}> 展开行里改</span> : ""}</label>
                   <select value={form.store} onChange={e => setF("store", e.target.value)} disabled={!!form.id}
                     title={form.id ? "已挪到列表展开行的第一格，这里只显示当前值" : "这张采购单由哪个主体付款"}
