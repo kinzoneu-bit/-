@@ -7308,9 +7308,15 @@ function Purchase() {
   const inStockOf = (r) => Math.max(0, Number(r.qty || 0) - Number(r.ship_qty || 0));
 
   // ---- 样式 ----
-  const GRID = "34px 118px 88px 78px 78px 78px 76px 108px minmax(168px, 1fr) 54px 80px 92px 104px 88px 72px minmax(164px, 0.9fr) 74px";
-  const th = { padding: "9px 10px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
-  const td = { padding: "8px 10px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+  // 付款渠道固定四种（KK 2026-12-04 定）；「对公」并入「银行转账」
+  const PAY_CHANNELS = ["支付宝", "微信", "1688", "银行转账"];
+  // 一屏装下（KK 2026-12-04）：原来 17 列 / 最小宽 1546px，全屏还要右拉。
+  // 合并「创建·付款·入库」三列为「日期链路」，收窄各列 + 短日期(MM-DD)，最小宽降到 1060px。
+  const GRID = "22px 86px 54px 92px 58px 82px minmax(150px, 1.4fr) 38px 62px 74px 78px 58px 52px minmax(100px, 0.7fr) 54px";
+  const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
+  const td = { padding: "7px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+  // 表格里的日期只显示 MM-DD，完整日期放 title（2026 年数据，年份不重复占位）
+  const dshort = (v) => { const s = String(v || ""); return s.length >= 10 ? s.slice(5, 10) : s; };
   const inp = { width: "100%", padding: "6px 8px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none", colorScheme: "dark" };
   const lb = { fontSize: 11, color: C.sub, marginBottom: 4, display: "block" };
   const btn = (bg, fg) => ({ padding: "6px 14px", background: bg, color: fg, border: "none", borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: "pointer" });
@@ -7420,15 +7426,13 @@ function Purchase() {
           {(loading || !roleReady) && <div style={{ padding: 30, textAlign: "center", color: C.faint }}>加载中…</div>}
 
           {!loading && roleReady && (
-            <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto" }}>
-              <div style={{ minWidth: 1546 }}>
+            <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxWidth: "100%" }}>
+              <div style={{ minWidth: 1060 }}>
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
                   <div style={th}>采购日期</div>
-                  <div style={th}>创建</div>
-                  <div style={th}>付款</div>
-                  <div style={th}>入库</div>
+                  <div style={th} title="建 = 录入日 · 付 = 付款日 · 入 = 实际到仓日">日期链路</div>
                   <div style={th}>付款体系</div>
                   <div style={th}>供应商</div>
                   <div style={th}>产品 / SKU</div>
@@ -7459,12 +7463,16 @@ function Purchase() {
                         style={{ display: "grid", gridTemplateColumns: GRID, borderTop: `1px solid ${C.line}`, background: open ? C.panel2 : (i % 2 ? C.bg : "transparent") }}>
                         <div style={{ ...td, textAlign: "center", color: C.faint, fontSize: 10 }}>{open ? "▾" : "▸"}</div>
                         <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }}>{r.po_no || "未生成"}</div>
-                        <div style={{ ...td, color: C.sub }}>{r.order_date || "—"}</div>
-                        {/* 采购链路三日期：创建(录入) → 付款 → 入库(实际到仓) */}
-                        <div style={{ ...td, color: C.faint, fontSize: 11 }}>{String(r.created_at || "").slice(0, 10) || "—"}</div>
-                        <div style={{ ...td, fontSize: 11, color: r.pay_date ? C.sub : C.faint }}>{r.pay_date || "未付"}</div>
-                        <div style={{ ...td, fontSize: 11, color: r.warehouse_in_date ? C.sub : (needRecv(r) ? C.watch : C.faint) }}>
-                          {r.warehouse_in_date || "未入库"}
+                        <div style={{ ...td, color: C.sub }}>{dshort(r.order_date) || "—"}</div>
+                        {/* 采购链路三日期合成一列（建/付/入），省两列宽度换一屏 —— KK 2026-12-04 */}
+                        <div style={{ ...td, fontSize: 10.5, lineHeight: 1.4, whiteSpace: "normal" }}
+                          title={`创建 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"} · 入库 ${r.warehouse_in_date || "未入库"}`}>
+                          <div style={{ color: C.faint }}>建 {dshort(r.created_at) || "—"}</div>
+                          <div style={{ color: C.faint }}>
+                            付 <span style={{ color: r.pay_date ? C.sub : C.faint }}>{dshort(r.pay_date) || "—"}</span>
+                            <span style={{ color: C.faint }}> · </span>
+                            入 <span style={{ color: r.warehouse_in_date ? C.sub : (needRecv(r) ? C.watch : C.faint) }}>{dshort(r.warehouse_in_date) || "—"}</span>
+                          </div>
                         </div>
                         <div style={{ ...td, color: C.sub }}>{r.store || "—"}</div>
                         <div style={{ ...td, color: C.sub }}>
@@ -7598,7 +7606,13 @@ function Purchase() {
                                   <div style={{ borderTop: `1px solid ${C.line}`, padding: 9, display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1.4fr", gap: 6, background: C.panel2 }}>
                                     <input type="date" value={payDraft.pay_date} onChange={e => setPayDraft(d => ({ ...d, pay_date: e.target.value }))} style={inp} />
                                     <input type="number" step="0.01" placeholder="金额" value={payDraft.amount} onChange={e => setPayDraft(d => ({ ...d, amount: e.target.value }))} style={inp} />
-                                    <input placeholder="渠道(对公/微信…)" value={payDraft.channel} onChange={e => setPayDraft(d => ({ ...d, channel: e.target.value }))} style={inp} />
+                                    {/* 付款渠道固定 4 种（KK 2026-12-04）；库里若有历史杂值则临时补一项，避免显示空白 */}
+                                    <select value={payDraft.channel} onChange={e => setPayDraft(d => ({ ...d, channel: e.target.value }))} style={inp}>
+                                      <option value="">渠道</option>
+                                      {PAY_CHANNELS.map(x => <option key={x} value={x}>{x}</option>)}
+                                      {payDraft.channel && !PAY_CHANNELS.includes(payDraft.channel)
+                                        && <option value={payDraft.channel}>{payDraft.channel}</option>}
+                                    </select>
                                     <input placeholder="收款方" value={payDraft.payee} onChange={e => setPayDraft(d => ({ ...d, payee: e.target.value }))} style={inp} />
                                     <div style={{ gridColumn: "1 / -1", display: "flex", gap: 6, justifyContent: "flex-end" }}>
                                       <button onClick={() => setPayDraft(null)} style={btnO}>取消</button>
