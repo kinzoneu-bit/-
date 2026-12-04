@@ -7420,10 +7420,10 @@ function Purchase() {
   // ---- 样式 ----
   // 付款渠道固定四种（KK 2026-12-04 定）；「对公」并入「银行转账」
   const PAY_CHANNELS = ["支付宝", "微信", "1688", "银行转账"];
-  // 一屏装下（KK 2026-12-04）：原来 17 列 / 最小宽 1546px，全屏还要右拉。
-  // 采购日期 + 日期链路 合成一列「链路日期」（第1行采购时间 / 第2行付款时间），腾出的宽度给采购单号，保证 9 位单号不截断。
-  // 产品/SKU 列与分配列收窄；分配标签改成一列向下排（窄但不挤压行宽）。最小宽仍 928。
-  const GRID = "18px 92px 62px 52px 74px minmax(92px, 1fr) 34px 74px 74px 76px 50px 46px minmax(88px, 0.6fr) 68px";
+  // 一屏装下（KK 2026-12-04）：全部列按「文字刚好放得下」定死宽度，不再用 1fr 撑（撑了会挤中间的金额列）。
+  // 末尾留一个 minmax(0,1fr) 空白列把表头蓝条拉到面板右边，多出来的宽度都吃在这里，不挤压任何数据列。
+  // 链路日期 = 采购日期 + 付款日期 两行；单号 9 位必须整段可见。
+  const GRID = "18px 88px 58px 48px 68px 118px 40px 78px 78px 78px 64px 62px 88px 74px minmax(0, 1fr)";
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "5px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   // 表格里的日期只显示 MM-DD，完整日期放 title（2026 年数据，年份不重复占位）
@@ -7538,7 +7538,7 @@ function Purchase() {
 
           {!loading && roleReady && (
             <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxWidth: "100%" }}>
-              <div style={{ minWidth: 928 }}>
+              <div style={{ minWidth: 960 }}>
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
@@ -7554,6 +7554,7 @@ function Purchase() {
                   <div style={{ ...th, textAlign: "center", color: "#cfe0f7" }}>剩余库存</div>
                   <div style={{ ...th, textAlign: "center" }} title="按平台·店铺分配的发货数量，一批一行">分配</div>
                   <div style={{ ...th, textAlign: "center", borderRight: "none" }}>操作</div>
+                  <div style={{ ...th, borderRight: "none" }} />
                 </div>
 
                 {view.length === 0 && (
@@ -7584,9 +7585,9 @@ function Purchase() {
                           {isOrdered(r) ? (r.supplier || "—")
                             : <span style={{ color: C.watch, fontSize: 11, fontWeight: 600 }}>待下单</span>}
                         </div>
-                        <div style={{ ...td }} title={`${r.product_name || ""}${r.sku ? " · " + r.sku : ""}`}>
-                          {r.product_name || "—"}
-                          {r.sku ? <span style={{ color: C.faint, marginLeft: 6, fontSize: 11 }}>{r.sku}</span> : null}
+                        <div style={{ ...td, lineHeight: 1.3 }} title={`${r.product_name || ""}${r.sku ? " · " + r.sku : ""}`}>
+                          <div>{r.product_name || "—"}</div>
+                          {r.sku ? <div style={{ color: C.faint, fontSize: 9.5 }}>{r.sku}</div> : null}
                         </div>
                         <div style={{ ...td, textAlign: "right" }}>{r.qty ?? "—"}</div>
                         <div style={{ ...td, textAlign: "right", color: C.sub }}
@@ -7650,6 +7651,7 @@ function Purchase() {
                           {canDel && <button onClick={() => deletePO(r)} style={{ ...btnO, padding: "3px 8px", marginLeft: 4, color: C.drop, borderColor: C.drop + "66" }}>删</button>}
                           {!canPO && !canDel && <span style={{ fontSize: 11, color: C.faint }}>—</span>}
                         </div>
+                        <div />
                       </div>
 
                       {open && (
