@@ -7421,11 +7421,11 @@ function Purchase() {
   // 付款渠道固定四种（KK 2026-12-04 定）；「对公」并入「银行转账」
   const PAY_CHANNELS = ["支付宝", "微信", "1688", "银行转账"];
   // 一屏装下（KK 2026-12-04）：原来 17 列 / 最小宽 1546px，全屏还要右拉。
-  // 合并「创建·付款·入库」三列为「日期链路」，收窄各列 + 短日期(MM-DD)。
-  // 二次压缩：日期链路去掉「入」后只需 56px；操作列保证放得下「改/删」两个按钮；最小宽 1546 → 924。
-  const GRID = "18px 78px 48px 56px 52px 74px minmax(100px, 1.4fr) 34px 74px 74px 76px 50px 46px minmax(80px, 0.7fr) 68px";
+  // 采购日期 + 日期链路 合成一列「链路日期」（第1行采购时间 / 第2行付款时间），腾出的宽度给采购单号，保证 9 位单号不截断。
+  // 产品/SKU 列与分配列收窄；分配标签改成一列向下排（窄但不挤压行宽）。最小宽仍 928。
+  const GRID = "18px 92px 62px 52px 74px minmax(92px, 1fr) 34px 74px 74px 76px 50px 46px minmax(88px, 0.6fr) 68px";
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
-  const td = { padding: "7px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+  const td = { padding: "5px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   // 表格里的日期只显示 MM-DD，完整日期放 title（2026 年数据，年份不重复占位）
   const dshort = (v) => { const s = String(v || ""); return s.length >= 10 ? s.slice(5, 10) : s; };
   const inp = { width: "100%", padding: "6px 8px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none", colorScheme: "dark" };
@@ -7542,8 +7542,7 @@ function Purchase() {
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
-                  <div style={th}>采购日期</div>
-                  <div style={th} title="建 = 录入日 · 付 = 付款日（入库日见「收货」列悬停）">日期链路</div>
+                  <div style={th} title="第1行 采购时间（录入的采购日期）· 第2行 付款时间（入库日见「收货」列悬停）">链路日期</div>
                   <div style={th}>付款体系</div>
                   <div style={th}>供应商</div>
                   <div style={th}>产品 / SKU</div>
@@ -7553,7 +7552,7 @@ function Purchase() {
                   <div style={{ ...th, textAlign: "right" }}>已付 / 状态</div>
                   <div style={{ ...th, textAlign: "center" }}>收货</div>
                   <div style={{ ...th, textAlign: "center", color: "#cfe0f7" }}>剩余库存</div>
-                  <div style={{ ...th, textAlign: "center" }}>发货分配 <span style={{ fontWeight: 400, color: "#9db6d8" }}>平台·店铺 数量</span></div>
+                  <div style={{ ...th, textAlign: "center" }} title="按平台·店铺分配的发货数量，一批一行">分配</div>
                   <div style={{ ...th, textAlign: "center", borderRight: "none" }}>操作</div>
                 </div>
 
@@ -7574,21 +7573,18 @@ function Purchase() {
                         style={{ display: "grid", gridTemplateColumns: GRID, borderTop: `1px solid ${C.line}`, background: open ? C.panel2 : (i % 2 ? C.bg : "transparent") }}>
                         <div style={{ ...td, textAlign: "center", color: C.faint, fontSize: 10 }}>{open ? "▾" : "▸"}</div>
                         <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }}>{r.po_no || "未生成"}</div>
-                        <div style={{ ...td, color: C.sub }}>{dshort(r.order_date) || "—"}</div>
-                        {/* 采购链路日期合成一列（建/付）；「入库」与右侧「收货」列重复，已去掉，入库日看收货列悬停 —— KK 2026-12-04 */}
-                        <div style={{ ...td, fontSize: 10.5, lineHeight: 1.4, whiteSpace: "normal" }}
-                          title={`创建 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"}`}>
-                          <div style={{ color: C.faint }}>建 {dshort(r.created_at) || "—"}</div>
-                          <div style={{ color: C.faint }}>
-                            付 <span style={{ color: r.pay_date ? C.sub : C.faint }}>{dshort(r.pay_date) || "—"}</span>
-                          </div>
+                        {/* 链路日期：第1行采购时间(order_date) / 第2行付款时间(pay_date) —— KK 2026-12-04 */}
+                        <div style={{ ...td, fontSize: 10.5, lineHeight: 1.35, padding: "5px 6px" }}
+                          title={`采购 ${r.order_date || (String(r.created_at || "").slice(0, 10) || "—")} · 录入 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"}`}>
+                          <div style={{ color: C.sub }}>采 {dshort(r.order_date) || dshort(r.created_at) || "—"}</div>
+                          <div style={{ color: r.pay_date ? C.sub : C.faint }}>付 {dshort(r.pay_date) || "—"}</div>
                         </div>
                         <div style={{ ...td, color: C.sub }}>{r.store || "—"}</div>
                         <div style={{ ...td, color: C.sub }}>
                           {isOrdered(r) ? (r.supplier || "—")
                             : <span style={{ color: C.watch, fontSize: 11, fontWeight: 600 }}>待下单</span>}
                         </div>
-                        <div style={{ ...td }}>
+                        <div style={{ ...td }} title={`${r.product_name || ""}${r.sku ? " · " + r.sku : ""}`}>
                           {r.product_name || "—"}
                           {r.sku ? <span style={{ color: C.faint, marginLeft: 6, fontSize: 11 }}>{r.sku}</span> : null}
                         </div>
@@ -7625,11 +7621,12 @@ function Purchase() {
                             <div style={{ fontSize: 9.5, color: C.faint, marginTop: -1 }}>已发完</div>
                           )}
                         </div>
-                        <div style={{ ...td, whiteSpace: "normal" }} onClick={e => e.stopPropagation()}>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 3, alignItems: "center" }}>
+                        <div style={{ ...td, padding: "5px 6px", whiteSpace: "normal" }} onClick={e => e.stopPropagation()}>
+                          {/* 分配标签统一一列向下排（KK 2026-12-04）：多批时不再左右并排，行宽可控 */}
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
                             {bs.map(b => (
                               <span key={b.id} title={`${PLATFORM_LABEL[b.platform || "amazon"] || "亚马逊"} · ${b.store || "未指定店铺"} · ${b.ship_batch || "未填货件号"} · 发货 ${b.ship_date || "—"}`}
-                                style={{ fontSize: 10.5, fontWeight: 700, padding: "1px 5px", borderRadius: 4, whiteSpace: "nowrap",
+                                style={{ fontSize: 9.5, fontWeight: 700, padding: "0 4px", borderRadius: 4, whiteSpace: "nowrap", lineHeight: "15px",
                                   color: b.platform === "cdiscount" ? C.watch : b.platform === "manomano" ? C.brand : C.sub,
                                   background: (b.platform === "cdiscount" ? C.watch : b.platform === "manomano" ? C.brand : C.sub) + "1f",
                                   border: `1px solid ${(b.platform === "cdiscount" ? C.watch : b.platform === "manomano" ? C.brand : C.sub)}55` }}>
