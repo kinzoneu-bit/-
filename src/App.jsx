@@ -6971,6 +6971,12 @@ function POInlineEditor({ r, onSubmit, payOpts }) {
     <div style={{ background: "#fff", border: "1px solid #d7e0ea", borderRadius: 10, padding: "10px 12px 10px", marginBottom: 12 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 9 }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: "#17436e" }}>价格 · 日期 · 备注</span>
+        {r.is_draft && (
+          <span style={{ fontSize: 10.5, fontWeight: 700, color: "#b45309", background: "#fef3c7", border: "1px solid #fcd34d", borderRadius: 5, padding: "1px 6px" }}
+            title="草稿：不进待采购/待付款统计、不占正式单号；补齐采购日期 / 产品名 / 数量后，点「改」→「保存并转正」">
+            草稿 · 必填未齐时不占号
+          </span>
+        )}
         <span style={{ fontSize: 10.5, color: "#7a8a9a" }}>改完点右侧「保存」直接写进这张采购单</span>
         <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 600, color: dirty ? "#c2410c" : "#9aa8b6" }}>
           {dirty ? "有未保存改动" : "无改动"}
@@ -7130,17 +7136,22 @@ function Purchase() {
     const [poR, supR, dtR, batR] = await Promise.all([
       supabase.from("v_purchase_overview").select("*").order("order_date", { ascending: false, nullsFirst: false }).limit(1000),
       supabase.from("purchase_suppliers").select("*").order("name"),
-      supabase.from("purchase_records").select("id,warehouse_in_date").limit(2000),
+      // v_purchase_overview 是定死的列，is_draft 也要单独取再合并（同 warehouse_in_date）
+      supabase.from("purchase_records").select("id,warehouse_in_date,is_draft").limit(2000),
       // 发货分配一次性取全量（KK 2026-11-28）：行上就要看到「哪个平台发多少」，不能展开才拉
       supabase.from("purchase_batches").select("*").order("ship_date").limit(3000),
     ]);
     const dmap = {};
-    (dtR.data || []).forEach(x => { dmap[x.id] = x.warehouse_in_date || null; });
+    (dtR.data || []).forEach(x => { dmap[x.id] = x; });
     const bmap = {};
     (batR.data || []).forEach(b => { (bmap[b.purchase_id] = bmap[b.purchase_id] || []).push(b); });
     setBats(bmap);
     if (poR.error) setErr(poR.error.message);
-    else setRows((poR.data || []).map(r => ({ ...r, warehouse_in_date: dmap[r.id] || null })));
+    else setRows((poR.data || []).map(r => ({
+      ...r,
+      warehouse_in_date: (dmap[r.id] || {}).warehouse_in_date || null,
+      is_draft: !!(dmap[r.id] || {}).is_draft,
+    })));
     if (!supR.error) setSupList(supR.data || []);
     else if (!poR.error) setErr(supR.error.message);
     setLoading(false);
@@ -7223,13 +7234,23 @@ function Purchase() {
     while (used.has(pre + String(n).padStart(3, "0"))) n++;
     return pre + String(n).padStart(3, "0");
   };
-  const submitPO = () => {
+  const submitPO = (asDraft) => {
     const f = form;
-    if (!f.order_date) return alert(isRequester ? "请填需求日期" : "请填采购日期");
-    if (!String(f.product_name).trim()) return alert("请填产品名称");
-    if (!f.qty || Number(f.qty) <= 0) return alert("数量必须大于 0");
-    // 新建单的号在「确认提交」那一刻实时取，防止两张单撞同一个号
-    const autoNo = f.id ? (String(f.po_no || "").trim() || null) : null;
+    const draft = !!asDraft;
+    // 草稿（KK 2026-12-04）：必填可以空着先存，方便诗琪/雪梅分几次填；正式保存才校验
+    if (!draft) {
+      if (!f.order_date) return alert(isRequester ? "请填需求日期" : "请填采购日期");
+      if (!String(f.product_name).trim()) return alert("请填产品名称");
+      if (!f.qty || Number(f.qty) <= 0) return alert("数量必须大于 0");
+    } else if (!String(f.product_name || "").trim() && !(Number(f.qty) > 0)) {
+      return alert("草稿至少填个产品名称或数量，空白的没东西可存");
+    }
+    // 已生效的单被「存为草稿」等于收回流程，必须问一声
+    if (draft && f.id && !f.is_draft &&
+      !confirm("把这单存成草稿？\n它会从「待采购 / 待付款 / 待入库」统计里移出、列表里灰显；\n补全后点「保存修改」即恢复正式单。")) return;
+    // 草稿不取正式单号（正式保存时才在写库前补一个当天空闲号）
+    const autoNo = draft ? (String(f.po_no || "").trim() || null)
+      : (f.id ? (String(f.po_no || "").trim() || null) : null);
     // 需求方（cd_promotion）只写「要什么 / 要多少 / 哪个店」，
     // 价格类字段一律不进 payload —— insert 走默认 null，update 不覆盖雪梅已填的价
     // 弹窗现在只管基础信息（价格/日期/备注都在行内改），所以价格字段整体不进 payload；
@@ -7242,39 +7263,45 @@ function Purchase() {
           return { unit_price: upNow, goods_amount: g, total_amount: +(g + Number(f.freight || 0) + Number(f.tax_amount || 0)).toFixed(2) };
         })()
       : null;
+    // 草稿允许缺项 → 空字符串一律写 null，避免 date/numeric 报错
+    const od = f.order_date || null;
+    const pname = String(f.product_name || "").trim() || null;
+    const qnum = Number(f.qty) > 0 ? Number(f.qty) : null;
     const payload = isRequester ? {
       po_no: autoNo,
-      order_date: f.order_date,
+      order_date: od,
       store: f.store || null,
-      product_name: String(f.product_name).trim(),
+      product_name: pname,
       sku: f.sku || null,
       asin: f.asin || null,
-      qty: Number(f.qty),
+      qty: qnum,
       arrive_date: f.arrive_date || null,
       note: f.note || null,
+      is_draft: draft,
       requested_by: meEmail || null,
     } : {
       po_no: autoNo,
-      order_date: f.order_date,
+      order_date: od,
       store: f.store || null,
       supplier: f.supplier || null,
       supplier_id: f.supplier_id || null,
-      product_name: String(f.product_name).trim(),
+      product_name: pname,
       sku: f.sku || null, asin: f.asin || null,
-      qty: Number(f.qty),
+      qty: qnum,
       currency: f.currency || "CNY",
+      is_draft: draft,
       ...(qtyPatch || {}),
       requested_by: f.requested_by || meEmail || null,
     };
     askPwd(async () => {
-      // 号为空（新建，或编辑的是历史遗留空号单）就在写库前补一个当天空闲号
-      if (!payload.po_no) payload.po_no = await nextPoNo();
+      // 号为空（新建，或编辑的是历史遗留空号单）就在写库前补一个当天空闲号；草稿不取号
+      if (!payload.po_no && !draft) payload.po_no = await nextPoNo();
       const { error } = f.id
         ? await supabase.from("purchase_records").update(payload).eq("id", f.id)
         : await supabase.from("purchase_records").insert(payload);
       if (error) throw error;
       setForm(null); await load();
-    }, f.id ? "修改采购单" : (isRequester ? "提交采购需求" : "新增采购单"));
+    }, draft ? "存为草稿" : (f.id ? "修改采购单" : (isRequester ? "提交采购需求" : "新增采购单")));
   };
 
   const deletePO = (r) => {
@@ -7419,10 +7446,12 @@ function Purchase() {
 
   // ---- 筛选与统计 ----
   // 采购链路三态（KK 2026-11-28）：待采购 → 待付款 → 待入库
+  // 草稿（KK 2026-12-04）：不取正式单号、不进三态统计，列表里灰显，补全后点「保存」转正
+  const isDraft = (r) => !!r.is_draft;
   const isOrdered = (r) => !!(r.supplier_id || r.supplier || r.po_no || Number(r.unit_price || 0) > 0);
-  const needOrder = (r) => !isOrdered(r);
-  const needPay = (r) => isOrdered(r) && (r.pay_status_calc || "unpaid") !== "paid";
-  const needRecv = (r) => (r.receive_status || "pending") !== "received";
+  const needOrder = (r) => !isDraft(r) && !isOrdered(r);
+  const needPay = (r) => !isDraft(r) && isOrdered(r) && (r.pay_status_calc || "unpaid") !== "paid";
+  const needRecv = (r) => !isDraft(r) && (r.receive_status || "pending") !== "received";
 
   // base = 只受「店铺 + 关键词」影响，统计栏数字跟着店铺走，但不被三态筛选带跑
   const base = rows.filter(r => {
@@ -7434,6 +7463,7 @@ function Purchase() {
     return true;
   });
   const view = base.filter(r => {
+    if (quick === "draft" && !isDraft(r)) return false;
     if (quick === "order" && !needOrder(r)) return false;
     if (quick === "pay" && !needPay(r)) return false;
     if (quick === "recv" && !needRecv(r)) return false;
@@ -7441,16 +7471,20 @@ function Purchase() {
     if (recvF && (r.receive_status || "pending") !== recvF) return false;
     return true;
   });
-  const sumTotal = view.reduce((a, r) => a + Number(r.total_amount || 0), 0);
-  const sumPaid = view.reduce((a, r) => a + Number(r.pay_sum || 0), 0);
-  const sumQty = view.reduce((a, r) => a + Number(r.qty || 0), 0);
-  const sumRecv = view.reduce((a, r) => a + Number(r.received_qty || 0), 0);
+  // 合计条不含草稿（草稿是半成品，金额/件数计进去会失真）
+  const sumRows = view.filter(r => !isDraft(r));
+  const sumTotal = sumRows.reduce((a, r) => a + Number(r.total_amount || 0), 0);
+  const sumPaid = sumRows.reduce((a, r) => a + Number(r.pay_sum || 0), 0);
+  const sumQty = sumRows.reduce((a, r) => a + Number(r.qty || 0), 0);
+  const sumRecv = sumRows.reduce((a, r) => a + Number(r.received_qty || 0), 0);
   // 统计栏：待采购 / 待付款 / 待入库（基于 base，不受三态筛选自身影响）
-  const nOrder = base.filter(needOrder).length;
-  const nPay = base.filter(needPay).length;
-  const nRecv = base.filter(needRecv).length;
-  const sumUnpaid = base.reduce((a, r) => a + Math.max(0, Number(r.total_amount || 0) - Number(r.pay_sum || 0)), 0);
-  const qtyNotIn = base.reduce((a, r) => a + Math.max(0, Number(r.qty || 0) - Number(r.received_qty || 0)), 0);
+  const realBase = base.filter(r => !isDraft(r));
+  const nOrder = realBase.filter(needOrder).length;
+  const nPay = realBase.filter(needPay).length;
+  const nRecv = realBase.filter(needRecv).length;
+  const nDraft = base.filter(isDraft).length;
+  const sumUnpaid = realBase.reduce((a, r) => a + Math.max(0, Number(r.total_amount || 0) - Number(r.pay_sum || 0)), 0);
+  const qtyNotIn = realBase.reduce((a, r) => a + Math.max(0, Number(r.qty || 0) - Number(r.received_qty || 0)), 0);
   // 需求方在「雪梅下单前」看不到任何金额，下单后才开放成本（KK 定的后段可见）
   const hideCost = (r) => isRequester && !isOrdered(r);
   // 采购数量 − 已分配批次合计 = 在库（还没分给平台/店铺的货）— KK 2026-11-28
@@ -7544,8 +7578,9 @@ function Purchase() {
               ["待采购", `${nOrder} 单`, nOrder ? C.watch : C.brand, "order", "需求已提·未下单"],
               ["待付款", `${nPay} 单`, nPay ? C.drop : C.brand, "pay", `未付 ¥${purMoney(sumUnpaid)}`],
               ["待入库", `${nRecv} 单`, nRecv ? C.watch : C.brand, "recv", `未到 ${qtyNotIn} 件`],
+              ["草稿", `${nDraft} 单`, nDraft ? C.watch : C.faint, "draft", nDraft ? "必填未齐 · 未取号" : "没有草稿"],
               ["已收", `${sumRecv} / ${sumQty}`, sumRecv < sumQty ? C.watch : C.brand, "", "件"],
-              ["剩余库存", `${base.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "", "已采购未分配"],
+              ["剩余库存", `${realBase.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "", "已采购未分配"],
             ].map(([l, v, c, q, sub]) => {
               const on = q && quick === q;
               return (
@@ -7614,9 +7649,15 @@ function Purchase() {
                   return (
                     <React.Fragment key={r.id}>
                       <div onClick={() => toggle(r.id)} className="prow"
-                        style={{ display: "grid", gridTemplateColumns: GRID, borderTop: `1px solid ${C.line}`, background: open ? C.panel2 : (i % 2 ? C.bg : "transparent") }}>
+                        style={{ display: "grid", gridTemplateColumns: GRID, borderTop: `1px solid ${C.line}`,
+                          background: open ? C.panel2 : (i % 2 ? C.bg : "transparent"),
+                          opacity: isDraft(r) && !open ? 0.62 : 1,
+                          borderLeft: isDraft(r) ? `2px solid ${C.watch}` : "2px solid transparent" }}>
                         <div style={{ ...td, textAlign: "center", color: C.faint, fontSize: 10 }}>{open ? "▾" : "▸"}</div>
-                        <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }} title={r.po_no || ""}>{r.po_no || "未生成"}</div>
+                        <div style={{ ...td, color: isDraft(r) ? C.watch : r.po_no ? C.brand : C.faint, fontWeight: 600 }}
+                          title={isDraft(r) ? `草稿${r.po_no ? " · 原单号 " + r.po_no : ""}（补全后点弹窗里的保存即转正）` : (r.po_no || "")}>
+                          {isDraft(r) ? "草稿" : (r.po_no || "未生成")}
+                        </div>
                         {/* 链路日期：第1行采购时间(order_date) / 第2行付款时间(pay_date) —— KK 2026-12-04 */}
                         <div style={{ ...td, fontSize: 10.5, lineHeight: 1.35, padding: "5px 6px" }}
                           title={`采购 ${r.order_date || (String(r.created_at || "").slice(0, 10) || "—")} · 录入 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"}`}>
@@ -7647,7 +7688,11 @@ function Purchase() {
                         </div>
                         <div style={{ ...td, textAlign: "right" }}>
                           <div style={{ fontSize: 11.5 }}>{purMoney(r.pay_sum)}</div>
-                          <div style={{ marginTop: 2 }}><span style={tag(PUR_PAY_TONE[pst])}>{PUR_PAY_LABEL[pst] || pst}</span></div>
+                          <div style={{ marginTop: 2 }}>
+                            {isDraft(r)
+                              ? <span style={tag(C.watch)}>草稿</span>
+                              : <span style={tag(PUR_PAY_TONE[pst])}>{PUR_PAY_LABEL[pst] || pst}</span>}
+                          </div>
                         </div>
                         {/* 线上线下 / 1688单号 / 物流单号（KK 2026-12-04 15:40） */}
                         <div style={{ ...td, textAlign: "center" }}>
@@ -8068,9 +8113,19 @@ function Purchase() {
                   : "收货状态不用填：录入收货数量后系统自动判定（未到 / 部分到 / 已收齐 / 有差异）。"}
               </div>
             </div>
-            <div style={{ padding: "12px 18px", borderTop: `1px solid ${C.line}`, display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <div style={{ padding: "12px 18px", borderTop: `1px solid ${C.line}`, display: "flex", gap: 8, justifyContent: "flex-end", alignItems: "center" }}>
+              <span style={{ marginRight: "auto", fontSize: 10.5, color: C.faint }}>
+                草稿 = 必填可以空着先存，不取正式单号、不进待采购/待付款统计；补全后点右边按钮即转正
+              </span>
               <button onClick={() => setForm(null)} style={btnO}>取消</button>
-              <button onClick={submitPO} style={btn(C.brand, "#fff")}>{form.id ? "保存修改" : "保存采购单"}</button>
+              <button onClick={() => submitPO(true)}
+                title="先存着，稍后补全。可以只填产品名或数量"
+                style={{ ...btnO, color: C.watch, borderColor: C.watch + "77", fontWeight: 700 }}>
+                存为草稿
+              </button>
+              <button onClick={() => submitPO(false)} style={btn(C.brand, "#fff")}>
+                {form.id ? (form.is_draft ? "保存并转正" : "保存修改") : "保存采购单"}
+              </button>
             </div>
           </div>
         </div>
