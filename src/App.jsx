@@ -7200,7 +7200,8 @@ function Purchase() {
     pay_terms: "", pay_date: "", arrive_date: "", warehouse_in_date: "", tracking_no: "", note: "",
   });
   const editPO = (r) => setForm({
-    id: r.id, po_no: r.po_no || "", order_date: r.order_date || TODAY, store: r.store || "",
+    // 采购日期不再在弹窗显示 → 编辑时原样带回，空就是空，绝不能兜底成今天（会篡改历史日期）
+    id: r.id, po_no: r.po_no || "", order_date: r.order_date ? String(r.order_date).slice(0, 10) : "", store: r.store || "",
     supplier: r.supplier || "", supplier_id: r.supplier_id || "",
     product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "",
     qty: r.qty ?? "", unit_price: r.unit_price ?? "", goods_amount: r.goods_amount ?? "",
@@ -7239,7 +7240,7 @@ function Purchase() {
     const draft = !!asDraft;
     // 草稿（KK 2026-12-04）：必填可以空着先存，方便诗琪/雪梅分几次填；正式保存才校验
     if (!draft) {
-      if (!f.order_date) return alert(isRequester ? "请填需求日期" : "请填采购日期");
+      // 采购日期 / 付款体系 已从弹窗移除（默认建单当天 + 空），不再校验
       if (!String(f.product_name).trim()) return alert("请填产品名称");
       if (!f.qty || Number(f.qty) <= 0) return alert("数量必须大于 0");
     } else if (!String(f.product_name || "").trim() && !(Number(f.qty) > 0)) {
@@ -8069,19 +8070,8 @@ function Purchase() {
                       style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default", fontWeight: 600, letterSpacing: 0.5 }} />
                   </div>
                 )}
-                <div><label style={lb}>{isRequester ? "需求日期 *" : "采购日期 *"}{form.id ? <span style={{ color: C.faint, fontSize: 10 }}> 展开行里改</span> : ""}</label>
-                  <input type="date" value={form.order_date} onChange={e => setF("order_date", e.target.value)} disabled={!!form.id}
-                    title={form.id ? "已挪到列表展开行的日期行，这里只显示当前值" : ""}
-                    style={form.id ? { ...inp, background: C.panel2, color: C.sub, cursor: "default" } : inp} />
-                </div>
-                <div><label style={lb}>付款体系{form.id ? <span style={{ color: C.faint, fontSize: 10 }}> 展开行里改</span> : ""}</label>
-                  <select value={form.store} onChange={e => setF("store", e.target.value)} disabled={!!form.id}
-                    title={form.id ? "已挪到列表展开行的第一格，这里只显示当前值" : "这张采购单由哪个主体付款"}
-                    style={form.id ? { ...inp, background: C.panel2, color: C.sub, cursor: "default" } : inp}>
-                    <option value="">未指定</option>
-                    {storeOpts.map(s => <option key={s} value={s}>{s}</option>)}
-                  </select>
-                </div>
+                {/* 采购日期 / 付款体系 两格已去掉（KK 2026-12-04）：
+                    采购日期默认建单当天、付款体系默认空，两者都在列表展开行里改，弹窗不再出现 */}
                 {!isRequester && <div><label style={lb}>供应商</label>
                   <select value={form.supplier_id || ""} onChange={e => {
                     const id = e.target.value;
@@ -8102,7 +8092,7 @@ function Purchase() {
 
               {!isRequester && (
                 <div style={{ marginTop: 14, padding: "9px 12px", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 11.5, color: C.sub }}>
-                  付款体系、价格、日期、备注已挪到列表里 —— <b style={{ color: C.brand }}>展开这张单的行</b>，第一格就是付款体系，后面直接改价、点保存，不用再开这个弹窗。
+                  付款体系、采购日期、价格、备注都不在这里填 —— <b style={{ color: C.brand }}>展开这张单的行</b>，第一格就是付款体系，后面是日期和价格，改完点保存。
                 </div>
               )}
 
