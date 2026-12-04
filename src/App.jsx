@@ -6932,6 +6932,84 @@ const PUR_CURRENCIES = ["CNY", "EUR", "USD", "PLN"];
 const purNum = (v) => (v === "" || v === null || v === undefined || isNaN(Number(v)) ? null : Number(v));
 const purMoney = (v) => (v === null || v === undefined || v === "" ? "—" : Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
+// 采购单展开行内联编辑（KK 2026-12-04）：
+// 价格 / 日期 / 备注三块从弹窗搬到这里，改完点「保存」直接写这张单，不用再开弹窗。
+// 口径：货款 = 采购单价 × 数量 → 总额 = 货款 + 运费 + 税费 → 折合单价 = 总额 ÷ 数量。
+function POInlineEditor({ r, onSubmit }) {
+  const qty = Number(r.qty) || 0;
+  const snap = () => ({
+    unit_price: r.unit_price ?? "", freight: r.freight ?? "", tax_amount: r.tax_amount ?? "",
+    currency: r.currency || "CNY", pay_date: r.pay_date || "", warehouse_in_date: r.warehouse_in_date || "",
+    pay_terms: r.pay_terms || "", tracking_no: r.tracking_no || "", note: r.note || "",
+  });
+  const [base, setBase] = useState(snap);
+  const [d, setD] = useState(snap);
+  const [busy, setBusy] = useState(false);
+  const set = (k, v) => setD(x => ({ ...x, [k]: v }));
+  const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v) || 0);
+  const goods = +(qty * n(d.unit_price)).toFixed(2);
+  const total = +(goods + n(d.freight) + n(d.tax_amount)).toFixed(2);
+  const fold = qty > 0 && total > 0 ? +(total / qty).toFixed(2) : null;
+  const dirty = Object.keys(base).some(k => String(base[k] ?? "") !== String(d[k] ?? ""));
+
+  const ip = { width: "100%", boxSizing: "border-box", padding: "5px 7px", fontSize: 12, color: "#1f2937", background: "#fff", border: "1px solid #ccd6e0", borderRadius: 6, outline: "none" };
+  const ro = { ...ip, background: "#eef3f8", color: "#41546a", cursor: "default" };
+  const lbl = { display: "block", fontSize: 10.5, color: "#5b6b7c", marginBottom: 3, whiteSpace: "nowrap" };
+  const g7 = { display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
+  const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 };
+
+  const save = async () => {
+    setBusy(true);
+    try { const ok = await onSubmit(d); if (ok) setBase(d); } finally { setBusy(false); }
+  };
+
+  return (
+    <div style={{ background: "#fff", border: "1px solid #d7e0ea", borderRadius: 10, padding: "10px 12px 10px", marginBottom: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 9 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: "#17436e" }}>价格 · 日期 · 备注</span>
+        <span style={{ fontSize: 10.5, color: "#7a8a9a" }}>改完点右侧「保存」直接写进这张采购单</span>
+        <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 600, color: dirty ? "#c2410c" : "#9aa8b6" }}>
+          {dirty ? "有未保存改动" : "无改动"}
+        </span>
+        <button onClick={save} disabled={busy || !dirty}
+          style={{ padding: "5px 16px", background: dirty && !busy ? "#2f8f7f" : "#c3d0dc", color: "#fff", border: "none", borderRadius: 6, fontSize: 12, fontWeight: 700, cursor: dirty && !busy ? "pointer" : "default" }}>
+          {busy ? "保存中…" : "保存"}
+        </button>
+        {dirty && !busy && (
+          <button onClick={() => setD(base)}
+            style={{ padding: "5px 10px", background: "transparent", color: "#5b6b7c", border: "1px solid #ccd6e0", borderRadius: 6, fontSize: 11.5, cursor: "pointer" }}>
+            撤销
+          </button>
+        )}
+      </div>
+
+      <div style={g7}>
+        <div><label style={lbl}>采购单价</label><input type="number" step="0.01" value={d.unit_price} onChange={e => set("unit_price", e.target.value)} style={ip} /></div>
+        <div><label style={lbl}>运费</label><input type="number" step="0.01" value={d.freight} onChange={e => set("freight", e.target.value)} style={ip} /></div>
+        <div><label style={lbl}>税费</label><input type="number" step="0.01" value={d.tax_amount} onChange={e => set("tax_amount", e.target.value)} style={ip} /></div>
+        <div><label style={lbl} title="= 采购单价 × 数量">货款（自动）</label><input readOnly value={goods || ""} style={ro} /></div>
+        <div><label style={lbl} title="= 货款 + 运费 + 税费">总额（自动）</label><input readOnly value={total || ""} style={ro} /></div>
+        <div><label style={lbl} title="= 总额 ÷ 数量，运费税费已平摊到每件">折合单价</label>
+          <input readOnly value={fold == null ? "" : fold} style={{ ...ro, color: "#17436e", fontWeight: 700 }} />
+        </div>
+        <div><label style={lbl}>币种</label>
+          <select value={d.currency} onChange={e => set("currency", e.target.value)} style={ip}>
+            {PUR_CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div style={g5}>
+        <div><label style={lbl}>付款日期</label><input type="date" value={d.pay_date} onChange={e => set("pay_date", e.target.value)} style={ip} /></div>
+        <div><label style={lbl}>入库日期</label><input type="date" value={d.warehouse_in_date} onChange={e => set("warehouse_in_date", e.target.value)} style={ip} /></div>
+        <div><label style={lbl}>付款条件</label><input value={d.pay_terms} onChange={e => set("pay_terms", e.target.value)} placeholder="全款 / 30% 定金" style={ip} /></div>
+        <div><label style={lbl}>追踪号</label><input value={d.tracking_no} onChange={e => set("tracking_no", e.target.value)} style={ip} /></div>
+        <div><label style={lbl}>备注</label><input value={d.note} onChange={e => set("note", e.target.value)} style={ip} /></div>
+      </div>
+    </div>
+  );
+}
+
 function Purchase() {
   const d0 = new Date();
   const TODAY = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, "0")}-${String(d0.getDate()).padStart(2, "0")}`;
@@ -6995,16 +7073,24 @@ function Purchase() {
   const [pending, setPending] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const askPwd = (fn, tip) => { setPending({ fn }); setPwdTip(tip || "确认写入采购数据"); setPwd(""); setPwdErr(""); setPwdOpen(true); };
+  // askPwd 返回 Promise<boolean>（KK 2026-12-04）：行内编辑要等写库结果才能解锁保存按钮；
+  // 已有的调用点不 await，返回值被忽略，行为不变。
+  const askPwd = (fn, tip) => new Promise((resolve) => {
+    setPending({ fn, resolve });
+    setPwdTip(tip || "确认写入采购数据"); setPwd(""); setPwdErr(""); setPwdOpen(true);
+  });
   const runPending = async () => {
     if (pwd !== PWD) { setPwdErr("密码不正确"); return; }
     const fn = pending && pending.fn;
+    const done = pending && pending.resolve;
     setSaving(true);
     try {
       if (fn) await fn();
       setPwdOpen(false); setPwd(""); setPwdErr(""); setPending(null);
+      if (done) done(true);
     } catch (e) {
       setPwdErr("保存失败: " + String(e && e.message ? e.message : e));
+      if (done) done(false);
     } finally { setSaving(false); }
   };
 
@@ -7117,6 +7203,16 @@ function Purchase() {
     const autoNo = f.id ? (String(f.po_no || "").trim() || null) : null;
     // 需求方（cd_promotion）只写「要什么 / 要多少 / 哪个店」，
     // 价格类字段一律不进 payload —— insert 走默认 null，update 不覆盖雪梅已填的价
+    // 弹窗现在只管基础信息（价格/日期/备注都在行内改），所以价格字段整体不进 payload；
+    // 唯一例外：数量变了必须重算货款与总额，否则总额与件数对不上（KK 2026-12-04）
+    const qn = Number(f.qty) || 0;
+    const upNow = (f.unit_price === "" || f.unit_price === null || f.unit_price === undefined) ? null : Number(f.unit_price);
+    const qtyPatch = (!isRequester && f.id && upNow !== null && qn > 0)
+      ? (() => {
+          const g = +(qn * upNow).toFixed(2);
+          return { unit_price: upNow, goods_amount: g, total_amount: +(g + Number(f.freight || 0) + Number(f.tax_amount || 0)).toFixed(2) };
+        })()
+      : null;
     const payload = isRequester ? {
       po_no: autoNo,
       order_date: f.order_date,
@@ -7137,12 +7233,8 @@ function Purchase() {
       product_name: String(f.product_name).trim(),
       sku: f.sku || null, asin: f.asin || null,
       qty: Number(f.qty),
-      unit_price: purNum(f.unit_price), goods_amount: purNum(f.goods_amount),
-      freight: purNum(f.freight), tax_amount: purNum(f.tax_amount), total_amount: purNum(f.total_amount),
       currency: f.currency || "CNY",
-      pay_terms: f.pay_terms || null, pay_date: f.pay_date || null,
-      arrive_date: f.arrive_date || null, warehouse_in_date: f.warehouse_in_date || null,
-      tracking_no: f.tracking_no || null, note: f.note || null,
+      ...(qtyPatch || {}),
       requested_by: f.requested_by || meEmail || null,
     };
     askPwd(async () => {
@@ -7163,6 +7255,25 @@ function Purchase() {
       if (error) throw new Error(error.message + "（请先删除该单的付款流水与发货批次）");
       await load();
     }, "删除采购单");
+  };
+
+  // 展开行内联保存（KK 2026-12-04）：价格 / 日期 / 备注从弹窗搬到行内后，走同一个密码闸门
+  const saveInline = (r, f) => {
+    const qty = Number(r.qty) || 0;
+    const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v) || 0);
+    const goods = +(qty * n(f.unit_price)).toFixed(2);
+    const total = +(goods + n(f.freight) + n(f.tax_amount)).toFixed(2);
+    return askPwd(async () => {
+      const { error } = await supabase.from("purchase_records").update({
+        unit_price: f.unit_price === "" ? null : n(f.unit_price),
+        goods_amount: goods, freight: n(f.freight), tax_amount: n(f.tax_amount), total_amount: total,
+        currency: f.currency || "CNY",
+        pay_date: f.pay_date || null, warehouse_in_date: f.warehouse_in_date || null,
+        pay_terms: f.pay_terms || null, tracking_no: f.tracking_no || null, note: f.note || null,
+      }).eq("id", r.id);
+      if (error) throw error;
+      await load();
+    }, "修改采购单 · 价格 / 日期 / 备注");
   };
 
   // ---- 付款 / 批次 ----
@@ -7547,26 +7658,31 @@ function Purchase() {
 
                       {open && (
                         <div style={{ borderTop: `1px solid ${C.line}`, background: "#f4f7fb", padding: "12px 16px 16px" }}>
-                          {/* 到深圳仓成本拆解（口径：货款+运费+税费 ÷ 数量，不含头程/佣金/包材） */}
-                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12, padding: "8px 12px", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8 }}>
-                            <span style={{ fontSize: 11.5, fontWeight: 700, color: C.brand }}>到深圳仓成本</span>
-                            {hideCost(r) ? (
-                              <span style={{ fontSize: 11.5, color: C.faint }}>雪梅下单定价后，这里会显示 货款 + 运费 + 税费 的拆解和单件成本</span>
-                            ) : (<>
-                              <span style={{ fontSize: 11.5, color: C.sub }}>货款 <b style={{ color: C.ink }}>¥{purMoney(r.goods_amount)}</b></span>
-                              <span style={{ color: C.faint }}>+</span>
-                              <span style={{ fontSize: 11.5, color: C.sub }}>运费 <b style={{ color: C.ink }}>¥{purMoney(r.freight)}</b></span>
-                              <span style={{ color: C.faint }}>+</span>
-                              <span style={{ fontSize: 11.5, color: C.sub }}>税费 <b style={{ color: C.ink }}>¥{purMoney(r.tax_amount)}</b></span>
-                              <span style={{ color: C.faint }}>=</span>
-                              <span style={{ fontSize: 11.5, color: C.sub }}>总成本 <b style={{ color: C.ink }}>¥{purMoney(r.total_amount)}</b></span>
-                              <span style={{ color: C.faint }}>÷</span>
-                              <span style={{ fontSize: 11.5, color: C.sub }}><b style={{ color: C.ink }}>{r.qty ?? 0}</b> 件</span>
-                              <span style={{ color: C.faint }}>=</span>
-                              <span style={{ fontSize: 13, fontWeight: 700, color: C.brand }}>单件 ¥{purMoney(r.unit_cost)}</span>
-                              <span style={{ fontSize: 10.5, color: C.faint, marginLeft: 2 }}>（不含头程 / 佣金 / 包材）</span>
-                            </>)}
-                          </div>
+                          {/* 价格 / 日期 / 备注：直接在行内改（原来在「修改采购单」弹窗里，KK 2026-12-04 搬过来）
+                              有定价权的人看到可编辑表单；只读角色看到拆解条 */}
+                          {canPO && !isRequester ? (
+                            <POInlineEditor key={r.id} r={r} onSubmit={f => saveInline(r, f)} />
+                          ) : (
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12, padding: "8px 12px", background: "#fff", border: "1px solid #d7e0ea", borderRadius: 8 }}>
+                              <span style={{ fontSize: 11.5, fontWeight: 700, color: "#17436e" }}>到深圳仓成本</span>
+                              {hideCost(r) ? (
+                                <span style={{ fontSize: 11.5, color: "#7a8a9a" }}>雪梅下单定价后，这里会显示 货款 + 运费 + 税费 的拆解和单件成本</span>
+                              ) : (<>
+                                <span style={{ fontSize: 11.5, color: "#5b6b7c" }}>货款 <b style={{ color: "#1f2937" }}>¥{purMoney(r.goods_amount)}</b></span>
+                                <span style={{ color: "#9aa8b6" }}>+</span>
+                                <span style={{ fontSize: 11.5, color: "#5b6b7c" }}>运费 <b style={{ color: "#1f2937" }}>¥{purMoney(r.freight)}</b></span>
+                                <span style={{ color: "#9aa8b6" }}>+</span>
+                                <span style={{ fontSize: 11.5, color: "#5b6b7c" }}>税费 <b style={{ color: "#1f2937" }}>¥{purMoney(r.tax_amount)}</b></span>
+                                <span style={{ color: "#9aa8b6" }}>=</span>
+                                <span style={{ fontSize: 11.5, color: "#5b6b7c" }}>总成本 <b style={{ color: "#1f2937" }}>¥{purMoney(r.total_amount)}</b></span>
+                                <span style={{ color: "#9aa8b6" }}>÷</span>
+                                <span style={{ fontSize: 11.5, color: "#5b6b7c" }}><b style={{ color: "#1f2937" }}>{r.qty ?? 0}</b> 件</span>
+                                <span style={{ color: "#9aa8b6" }}>=</span>
+                                <span style={{ fontSize: 13, fontWeight: 700, color: "#0f8b7e" }}>折合单价 ¥{purMoney(r.unit_cost)}</span>
+                                <span style={{ fontSize: 10.5, color: "#9aa8b6", marginLeft: 2 }}>（不含头程 / 佣金 / 包材）</span>
+                              </>)}
+                            </div>
+                          )}
                           <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
                             {/* 付款流水 */}
                             <div style={{ flex: "1 1 420px", minWidth: 360 }}>
@@ -7879,54 +7995,11 @@ function Purchase() {
                 <div><label style={lb}>数量 *</label><input type="number" value={form.qty} onChange={e => setF("qty", e.target.value)} style={inp} /></div>
               </div>
 
-              {!isRequester && (<>
-                <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, margin: "16px 0 8px" }}>多少钱 <span style={{ color: C.faint, fontWeight: 500 }}>（由雪梅下单时填）</span></div>
-                {/* 采购单价手填 → 货款(单价×数量) → 总额(+运费+税费) → 折合单价(总额÷数量，运费税费平摊进去) 全自动 (KK 2026-12-04) */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 8 }}>
-                  <div><label style={lb}>采购单价</label><input type="number" step="0.01" value={form.unit_price} onChange={e => setF("unit_price", e.target.value)} style={inp} /></div>
-                  <div><label style={lb}>运费</label><input type="number" step="0.01" value={form.freight} onChange={e => setF("freight", e.target.value)} style={inp} /></div>
-                  <div><label style={lb}>税费</label><input type="number" step="0.01" value={form.tax_amount} onChange={e => setF("tax_amount", e.target.value)} style={inp} /></div>
-                  <div><label style={lb} title="= 采购单价 × 数量">货款（自动）</label>
-                    <input readOnly value={form.goods_amount} title="= 采购单价 × 数量" style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default" }} />
-                  </div>
-                  <div><label style={lb} title="= 货款 + 运费 + 税费">总额（自动）</label>
-                    <input readOnly value={form.total_amount} title="= 货款 + 运费 + 税费" style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default" }} />
-                  </div>
-                  <div><label style={lb} title="= (货款 + 运费 + 税费) ÷ 数量 —— 把运费、税费平摊到每件后的实际单价">折合单价</label>
-                    <input readOnly
-                      value={(() => { const q = Number(form.qty) || 0, t = Number(form.total_amount) || 0; return q > 0 && t > 0 ? (t / q).toFixed(2) : ""; })()}
-                      title="= (货款 + 运费 + 税费) ÷ 数量 —— 把运费、税费平摊到每件后的实际单价"
-                      style={{ ...inp, background: C.panel2, color: C.brand, cursor: "default", fontWeight: 600 }} />
-                  </div>
-                  <div><label style={lb}>币种</label>
-                    <select value={form.currency} onChange={e => setF("currency", e.target.value)} style={inp}>
-                      {PUR_CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                    </select>
-                  </div>
+              {!isRequester && (
+                <div style={{ marginTop: 14, padding: "9px 12px", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 11.5, color: C.sub }}>
+                  价格、日期、备注已挪到列表里 —— <b style={{ color: C.brand }}>展开这张单的行</b>，在原「到深圳仓成本」那一栏直接改、点保存，不用再开这个弹窗。
                 </div>
-              </>)}
-
-              <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, margin: "16px 0 8px" }}>
-                日期链路 <span style={{ color: C.faint, fontWeight: 500 }}>（创建日期系统自动记，付款 / 入库可手填，付款登记后也会自动回写）</span>
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
-                <div><label style={lb}>创建日期</label>
-                  <input value={form.id ? `系统记录 · ${form.created_at ? String(form.created_at).slice(0, 10) : ""}` : "保存后自动记录"}
-                    readOnly style={{ ...inp, color: C.faint, background: C.panel2 }} />
-                </div>
-                <div><label style={lb}>付款日期</label><input type="date" value={form.pay_date} onChange={e => setF("pay_date", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>入库日期</label><input type="date" value={form.warehouse_in_date} onChange={e => setF("warehouse_in_date", e.target.value)} style={inp} /></div>
-              </div>
-
-              <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, margin: "16px 0 8px" }}>到货 / 备注</div>
-              <div style={{ display: "grid", gridTemplateColumns: isRequester ? "repeat(3, 1fr)" : "repeat(4, 1fr)", gap: 10 }}>
-                {!isRequester && <div><label style={lb}>付款条件</label><input value={form.pay_terms} onChange={e => setF("pay_terms", e.target.value)} placeholder="全款 / 30% 定金" style={inp} /></div>}
-                {!isRequester && <div><label style={lb}>追踪号</label><input value={form.tracking_no} onChange={e => setF("tracking_no", e.target.value)} style={inp} /></div>}
-                <div>
-                  <label style={lb}>备注 <span style={{ color: C.faint, fontSize: 10 }}>（只写说明；发货分配请录到列表「发货分配」栏）</span></label>
-                  <input value={form.note} onChange={e => setF("note", e.target.value)} style={inp} />
-                </div>
-              </div>
+              )}
 
 
               <div style={{ marginTop: 12, fontSize: 11, color: C.faint }}>
@@ -7980,7 +8053,7 @@ function Purchase() {
 
       {/* ============ 密码确认 ============ */}
       {pwdOpen && (
-        <div style={modalBg} onClick={() => { setPwdOpen(false); setPwdErr(""); }}>
+        <div style={modalBg} onClick={() => { const d0 = pending && pending.resolve; setPwdOpen(false); setPwdErr(""); setPending(null); if (d0) d0(false); }}>
           <div style={{ ...modal, width: 380 }} onClick={e => e.stopPropagation()}>
             <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, fontSize: 13.5, fontWeight: 700 }}>{pwdTip}</div>
             <div style={{ padding: 18 }}>
@@ -7991,7 +8064,7 @@ function Purchase() {
               {pwdErr && <div style={{ marginTop: 8, fontSize: 11.5, color: C.drop }}>{pwdErr}</div>}
             </div>
             <div style={{ padding: "12px 18px", borderTop: `1px solid ${C.line}`, display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <button onClick={() => { setPwdOpen(false); setPwd(""); setPwdErr(""); setPending(null); }} style={btnO}>取消</button>
+              <button onClick={() => { const d0 = pending && pending.resolve; setPwdOpen(false); setPwd(""); setPwdErr(""); setPending(null); if (d0) d0(false); }} style={btnO}>取消</button>
               <button onClick={runPending} disabled={saving} style={{ ...btn(C.brand, "#fff"), opacity: saving ? .6 : 1 }}>{saving ? "保存中…" : "确认"}</button>
             </div>
           </div>
