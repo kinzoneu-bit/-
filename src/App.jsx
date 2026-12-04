@@ -7876,16 +7876,27 @@ function Purchase() {
                 <div><label style={lb}>SKU</label><input value={form.sku} onChange={e => setF("sku", e.target.value)} style={inp} /></div>
                 <div><label style={lb}>ASIN</label><input value={form.asin} onChange={e => setF("asin", e.target.value)} style={inp} /></div>
                 <div><label style={lb}>数量 *</label><input type="number" value={form.qty} onChange={e => setF("qty", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>单价</label><input type="number" step="0.01" value={form.unit_price} onChange={e => setF("unit_price", e.target.value)} style={inp} /></div>
               </div>
 
               {!isRequester && (<>
                 <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, margin: "16px 0 8px" }}>多少钱 <span style={{ color: C.faint, fontWeight: 500 }}>（由雪梅下单时填）</span></div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 10 }}>
-                  <div><label style={lb}>货款（自动）</label><input type="number" step="0.01" value={form.goods_amount} onChange={e => setF("goods_amount", e.target.value)} style={inp} /></div>
+                {/* 采购单价手填 → 货款(单价×数量) → 总额(+运费+税费) → 折合单价(总额÷数量，运费税费平摊进去) 全自动 (KK 2026-12-04) */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 8 }}>
+                  <div><label style={lb}>采购单价</label><input type="number" step="0.01" value={form.unit_price} onChange={e => setF("unit_price", e.target.value)} style={inp} /></div>
                   <div><label style={lb}>运费</label><input type="number" step="0.01" value={form.freight} onChange={e => setF("freight", e.target.value)} style={inp} /></div>
                   <div><label style={lb}>税费</label><input type="number" step="0.01" value={form.tax_amount} onChange={e => setF("tax_amount", e.target.value)} style={inp} /></div>
-                  <div><label style={lb}>总额（自动）</label><input type="number" step="0.01" value={form.total_amount} onChange={e => setF("total_amount", e.target.value)} style={inp} /></div>
+                  <div><label style={lb} title="= 采购单价 × 数量">货款（自动）</label>
+                    <input readOnly value={form.goods_amount} title="= 采购单价 × 数量" style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default" }} />
+                  </div>
+                  <div><label style={lb} title="= 货款 + 运费 + 税费">总额（自动）</label>
+                    <input readOnly value={form.total_amount} title="= 货款 + 运费 + 税费" style={{ ...inp, background: C.panel2, color: C.sub, cursor: "default" }} />
+                  </div>
+                  <div><label style={lb} title="= (货款 + 运费 + 税费) ÷ 数量 —— 把运费、税费平摊到每件后的实际单价">折合单价</label>
+                    <input readOnly
+                      value={(() => { const q = Number(form.qty) || 0, t = Number(form.total_amount) || 0; return q > 0 && t > 0 ? (t / q).toFixed(2) : ""; })()}
+                      title="= (货款 + 运费 + 税费) ÷ 数量 —— 把运费、税费平摊到每件后的实际单价"
+                      style={{ ...inp, background: C.panel2, color: C.brand, cursor: "default", fontWeight: 600 }} />
+                  </div>
                   <div><label style={lb}>币种</label>
                     <select value={form.currency} onChange={e => setF("currency", e.target.value)} style={inp}>
                       {PUR_CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
@@ -7897,13 +7908,12 @@ function Purchase() {
               <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, margin: "16px 0 8px" }}>
                 日期链路 <span style={{ color: C.faint, fontWeight: 500 }}>（创建日期系统自动记，付款 / 入库可手填，付款登记后也会自动回写）</span>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: isRequester ? "repeat(3, 1fr)" : "repeat(4, 1fr)", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
                 <div><label style={lb}>创建日期</label>
                   <input value={form.id ? `系统记录 · ${form.created_at ? String(form.created_at).slice(0, 10) : ""}` : "保存后自动记录"}
                     readOnly style={{ ...inp, color: C.faint, background: C.panel2 }} />
                 </div>
                 <div><label style={lb}>付款日期</label><input type="date" value={form.pay_date} onChange={e => setF("pay_date", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>预计到货</label><input type="date" value={form.arrive_date} onChange={e => setF("arrive_date", e.target.value)} style={inp} /></div>
                 <div><label style={lb}>入库日期</label><input type="date" value={form.warehouse_in_date} onChange={e => setF("warehouse_in_date", e.target.value)} style={inp} /></div>
               </div>
 
