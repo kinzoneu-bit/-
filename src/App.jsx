@@ -7311,8 +7311,9 @@ function Purchase() {
   // 付款渠道固定四种（KK 2026-12-04 定）；「对公」并入「银行转账」
   const PAY_CHANNELS = ["支付宝", "微信", "1688", "银行转账"];
   // 一屏装下（KK 2026-12-04）：原来 17 列 / 最小宽 1546px，全屏还要右拉。
-  // 合并「创建·付款·入库」三列为「日期链路」，收窄各列 + 短日期(MM-DD)，最小宽降到 1060px。
-  const GRID = "22px 86px 54px 92px 58px 82px minmax(150px, 1.4fr) 38px 62px 74px 78px 58px 52px minmax(100px, 0.7fr) 54px";
+  // 合并「创建·付款·入库」三列为「日期链路」，收窄各列 + 短日期(MM-DD)。
+  // 二次压缩：日期链路去掉「入」后只需 56px；操作列保证放得下「改/删」两个按钮；最小宽 1546 → 924。
+  const GRID = "18px 78px 48px 56px 52px 74px minmax(100px, 1.4fr) 34px 74px 74px 76px 50px 46px minmax(80px, 0.7fr) 68px";
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "7px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   // 表格里的日期只显示 MM-DD，完整日期放 title（2026 年数据，年份不重复占位）
@@ -7427,7 +7428,7 @@ function Purchase() {
 
           {!loading && roleReady && (
             <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxWidth: "100%" }}>
-              <div style={{ minWidth: 1060 }}>
+              <div style={{ minWidth: 928 }}>
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
@@ -7482,11 +7483,12 @@ function Purchase() {
                           {r.sku ? <span style={{ color: C.faint, marginLeft: 6, fontSize: 11 }}>{r.sku}</span> : null}
                         </div>
                         <div style={{ ...td, textAlign: "right" }}>{r.qty ?? "—"}</div>
-                        <div style={{ ...td, textAlign: "right", color: C.sub }}>
+                        <div style={{ ...td, textAlign: "right", color: C.sub }}
+                          title={hideCost(r) ? "" : `采购单价 ${purMoney(r.unit_price)}${r.unit_cost != null ? ` · 折合单价（含运费税费平摊）${purMoney(r.unit_cost)}` : ""}`}>
                           {hideCost(r) ? <span style={{ color: C.faint }}>—</span> : (<>
                             {purMoney(r.unit_price)}
                             {r.unit_cost != null && (
-                              <div style={{ fontSize: 10, color: C.brand, marginTop: 1 }}>到仓 {purMoney(r.unit_cost)}</div>
+                              <div style={{ fontSize: 9.5, color: C.brand, marginTop: 1 }}>到仓 {purMoney(r.unit_cost)}</div>
                             )}
                           </>)}
                         </div>
