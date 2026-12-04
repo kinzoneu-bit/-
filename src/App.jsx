@@ -6935,9 +6935,11 @@ const purMoney = (v) => (v === null || v === undefined || v === "" ? "—" : Num
 // 采购单展开行内联编辑（KK 2026-12-04）：
 // 价格 / 日期 / 备注三块从弹窗搬到这里，改完点「保存」直接写这张单，不用再开弹窗。
 // 口径：货款 = 采购单价 × 数量 → 总额 = 货款 + 运费 + 税费 → 折合单价 = 总额 ÷ 数量。
-function POInlineEditor({ r, onSubmit }) {
+function POInlineEditor({ r, onSubmit, payOpts }) {
   const qty = Number(r.qty) || 0;
+  const storeList = (payOpts && payOpts.length ? payOpts : PUR_PAY_ENTITIES);
   const snap = () => ({
+    store: r.store || "",
     unit_price: r.unit_price ?? "", freight: r.freight ?? "", tax_amount: r.tax_amount ?? "",
     currency: r.currency || "CNY", pay_date: r.pay_date || "", warehouse_in_date: r.warehouse_in_date || "",
     pay_terms: r.pay_terms || "", tracking_no: r.tracking_no || "", note: r.note || "",
@@ -6956,7 +6958,8 @@ function POInlineEditor({ r, onSubmit }) {
   const ip = { width: "100%", boxSizing: "border-box", padding: "5px 7px", fontSize: 12, color: "#1f2937", background: "#fff", border: "1px solid #ccd6e0", borderRadius: 6, outline: "none" };
   const ro = { ...ip, background: "#eef3f8", color: "#41546a", cursor: "default" };
   const lbl = { display: "block", fontSize: 10.5, color: "#5b6b7c", marginBottom: 3, whiteSpace: "nowrap" };
-  const g7 = { display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
+  // 付款体系并进来当第一格（KK 2026-12-04）：原来是弹窗里的字段，现在展开行直接改
+  const g7 = { display: "grid", gridTemplateColumns: "104px repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
   const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
   const g3 = { display: "grid", gridTemplateColumns: "110px minmax(0, 1fr) minmax(0, 1fr)", gap: 8 };
 
@@ -6986,6 +6989,12 @@ function POInlineEditor({ r, onSubmit }) {
       </div>
 
       <div style={g7}>
+        <div><label style={lbl} title="这张采购单由哪个主体付款（与货发哪个平台店无关）">付款体系</label>
+          <select value={d.store} onChange={e => set("store", e.target.value)} style={ip}>
+            <option value="">未指定</option>
+            {storeList.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </div>
         <div><label style={lbl}>采购单价</label><input type="number" step="0.01" value={d.unit_price} onChange={e => set("unit_price", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>运费</label><input type="number" step="0.01" value={d.freight} onChange={e => set("freight", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>税费</label><input type="number" step="0.01" value={d.tax_amount} onChange={e => set("tax_amount", e.target.value)} style={ip} /></div>
@@ -7285,6 +7294,7 @@ function Purchase() {
     const goods = +(qty * n(f.unit_price)).toFixed(2);
     const total = +(goods + n(f.freight) + n(f.tax_amount)).toFixed(2);
     const base = {
+      store: f.store || null,
       unit_price: f.unit_price === "" ? null : n(f.unit_price),
       goods_amount: goods, freight: n(f.freight), tax_amount: n(f.tax_amount), total_amount: total,
       currency: f.currency || "CNY",
@@ -7705,7 +7715,7 @@ function Purchase() {
                           {/* 价格 / 日期 / 备注：直接在行内改（原来在「修改采购单」弹窗里，KK 2026-12-04 搬过来）
                               有定价权的人看到可编辑表单；只读角色看到拆解条 */}
                           {canPO && !isRequester ? (
-                            <POInlineEditor key={r.id} r={r} onSubmit={f => saveInline(r, f)} />
+                            <POInlineEditor key={r.id} r={r} payOpts={storeOpts} onSubmit={f => saveInline(r, f)} />
                           ) : (
                             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12, padding: "8px 12px", background: "#fff", border: "1px solid #d7e0ea", borderRadius: 8 }}>
                               <span style={{ fontSize: 11.5, fontWeight: 700, color: "#17436e" }}>到深圳仓成本</span>
@@ -8015,8 +8025,10 @@ function Purchase() {
                   </div>
                 )}
                 <div><label style={lb}>{isRequester ? "需求日期 *" : "采购日期 *"}</label><input type="date" value={form.order_date} onChange={e => setF("order_date", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>付款体系</label>
-                  <select value={form.store} onChange={e => setF("store", e.target.value)} style={inp}>
+                <div><label style={lb}>付款体系{form.id ? <span style={{ color: C.faint, fontSize: 10 }}> 展开行里改</span> : ""}</label>
+                  <select value={form.store} onChange={e => setF("store", e.target.value)} disabled={!!form.id}
+                    title={form.id ? "已挪到列表展开行的第一格，这里只显示当前值" : "这张采购单由哪个主体付款"}
+                    style={form.id ? { ...inp, background: C.panel2, color: C.sub, cursor: "default" } : inp}>
                     <option value="">未指定</option>
                     {storeOpts.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
@@ -8041,7 +8053,7 @@ function Purchase() {
 
               {!isRequester && (
                 <div style={{ marginTop: 14, padding: "9px 12px", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 11.5, color: C.sub }}>
-                  价格、日期、备注已挪到列表里 —— <b style={{ color: C.brand }}>展开这张单的行</b>，在原「到深圳仓成本」那一栏直接改、点保存，不用再开这个弹窗。
+                  付款体系、价格、日期、备注已挪到列表里 —— <b style={{ color: C.brand }}>展开这张单的行</b>，第一格就是付款体系，后面直接改价、点保存，不用再开这个弹窗。
                 </div>
               )}
 
