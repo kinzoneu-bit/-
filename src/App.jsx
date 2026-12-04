@@ -6955,7 +6955,7 @@ function POInlineEditor({ r, onSubmit }) {
   const ip = { width: "100%", boxSizing: "border-box", padding: "5px 7px", fontSize: 12, color: "#1f2937", background: "#fff", border: "1px solid #ccd6e0", borderRadius: 6, outline: "none" };
   const ro = { ...ip, background: "#eef3f8", color: "#41546a", cursor: "default" };
   const lbl = { display: "block", fontSize: 10.5, color: "#5b6b7c", marginBottom: 3, whiteSpace: "nowrap" };
-  const g7 = { display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
+  const g7 = { display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
   const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 };
 
   const save = async () => {
@@ -6987,7 +6987,6 @@ function POInlineEditor({ r, onSubmit }) {
         <div><label style={lbl}>采购单价</label><input type="number" step="0.01" value={d.unit_price} onChange={e => set("unit_price", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>运费</label><input type="number" step="0.01" value={d.freight} onChange={e => set("freight", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>税费</label><input type="number" step="0.01" value={d.tax_amount} onChange={e => set("tax_amount", e.target.value)} style={ip} /></div>
-        <div><label style={lbl} title="= 采购单价 × 数量">货款（自动）</label><input readOnly value={goods || ""} style={ro} /></div>
         <div><label style={lbl} title="= 货款 + 运费 + 税费">总额（自动）</label><input readOnly value={total || ""} style={ro} /></div>
         <div><label style={lbl} title="= 总额 ÷ 数量，运费税费已平摊到每件">折合单价</label>
           <input readOnly value={fold == null ? "" : fold} style={{ ...ro, color: "#17436e", fontWeight: 700 }} />
