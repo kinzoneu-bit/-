@@ -7432,7 +7432,7 @@ function Purchase() {
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
                   <div style={th}>采购日期</div>
-                  <div style={th} title="建 = 录入日 · 付 = 付款日 · 入 = 实际到仓日">日期链路</div>
+                  <div style={th} title="建 = 录入日 · 付 = 付款日（入库日见「收货」列悬停）">日期链路</div>
                   <div style={th}>付款体系</div>
                   <div style={th}>供应商</div>
                   <div style={th}>产品 / SKU</div>
@@ -7464,14 +7464,12 @@ function Purchase() {
                         <div style={{ ...td, textAlign: "center", color: C.faint, fontSize: 10 }}>{open ? "▾" : "▸"}</div>
                         <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }}>{r.po_no || "未生成"}</div>
                         <div style={{ ...td, color: C.sub }}>{dshort(r.order_date) || "—"}</div>
-                        {/* 采购链路三日期合成一列（建/付/入），省两列宽度换一屏 —— KK 2026-12-04 */}
+                        {/* 采购链路日期合成一列（建/付）；「入库」与右侧「收货」列重复，已去掉，入库日看收货列悬停 —— KK 2026-12-04 */}
                         <div style={{ ...td, fontSize: 10.5, lineHeight: 1.4, whiteSpace: "normal" }}
-                          title={`创建 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"} · 入库 ${r.warehouse_in_date || "未入库"}`}>
+                          title={`创建 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"}`}>
                           <div style={{ color: C.faint }}>建 {dshort(r.created_at) || "—"}</div>
                           <div style={{ color: C.faint }}>
                             付 <span style={{ color: r.pay_date ? C.sub : C.faint }}>{dshort(r.pay_date) || "—"}</span>
-                            <span style={{ color: C.faint }}> · </span>
-                            入 <span style={{ color: r.warehouse_in_date ? C.sub : (needRecv(r) ? C.watch : C.faint) }}>{dshort(r.warehouse_in_date) || "—"}</span>
                           </div>
                         </div>
                         <div style={{ ...td, color: C.sub }}>{r.store || "—"}</div>
@@ -7499,7 +7497,8 @@ function Purchase() {
                           <div style={{ fontSize: 11.5 }}>{purMoney(r.pay_sum)}</div>
                           <div style={{ marginTop: 2 }}><span style={tag(PUR_PAY_TONE[pst])}>{PUR_PAY_LABEL[pst] || pst}</span></div>
                         </div>
-                        <div style={{ ...td, textAlign: "center" }}>
+                        <div style={{ ...td, textAlign: "center" }}
+                          title={r.warehouse_in_date ? `入库日 ${r.warehouse_in_date}` : (needRecv(r) ? "还没入库" : "未填入库日")}>
                           <span style={tag(PUR_RECV_TONE[rst])}>{PUR_RECV_LABEL[rst] || rst}</span>
                           <div style={{ fontSize: 10.5, color: C.faint, marginTop: 2 }}>{r.received_qty ?? 0}/{r.qty ?? 0}{Number(r.damaged_qty) > 0 ? ` · 破损${r.damaged_qty}` : ""}</div>
                         </div>
