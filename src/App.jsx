@@ -7449,11 +7449,11 @@ function Purchase() {
   // ---- 样式 ----
   // 付款渠道固定四种（KK 2026-12-04 定）；「对公」并入「银行转账」
   const PAY_CHANNELS = ["支付宝", "微信", "1688", "银行转账"];
-  // 一屏装下（KK 2026-12-04）：全部列按「文字刚好放得下」定死宽度，不再用 1fr 撑（撑了会挤中间的金额列）。
-  // 末尾留一个 minmax(0,1fr) 空白列把表头蓝条拉到面板右边，多出来的宽度都吃在这里，不挤压任何数据列。
-  // 链路日期 = 采购日期 + 付款日期 两行；单号 9 位必须整段可见。
-  // 新增 线上线下 / 1688单号 / 物流单号 三列（KK 2026-12-04 15:40），挤在「已付/状态」与「收货」之间。
-  const GRID = "12px 80px 54px 44px 62px 96px 36px 74px 76px 76px 56px 80px 80px 60px 60px 78px 72px minmax(0, 1fr)";
+  // 2026-12-04 15:55 三次修正：实测发现截断的根因是「某些列窄于内容 + ellipsis」。
+  // 现在：短字段按实测宽度给足（单号 96 / 总额 86 / 已付 76 / 操作 84 …）；
+  // 长度不可控的（供应商、产品名、SKU、1688 单号、物流单号）一律改成**自动折行**，多长都完整显示，绝不出现省略号。
+  const GRID = "14px 96px 62px 62px 72px 106px 42px 78px 86px 88px 64px 84px 84px 66px 66px 86px 84px minmax(0, 1fr)";
+  const wrapTd = { whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25 };
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "5px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   // 表格里的日期只显示 MM-DD，完整日期放 title（2026 年数据，年份不重复占位）
@@ -7568,7 +7568,7 @@ function Purchase() {
 
           {!loading && roleReady && (
             <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxWidth: "100%" }}>
-              <div style={{ minWidth: 1096 }}>
+              <div style={{ minWidth: 1240 }}>
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
@@ -7606,7 +7606,7 @@ function Purchase() {
                       <div onClick={() => toggle(r.id)} className="prow"
                         style={{ display: "grid", gridTemplateColumns: GRID, borderTop: `1px solid ${C.line}`, background: open ? C.panel2 : (i % 2 ? C.bg : "transparent") }}>
                         <div style={{ ...td, textAlign: "center", color: C.faint, fontSize: 10 }}>{open ? "▾" : "▸"}</div>
-                        <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }}>{r.po_no || "未生成"}</div>
+                        <div style={{ ...td, color: r.po_no ? C.brand : C.watch, fontWeight: 600 }} title={r.po_no || ""}>{r.po_no || "未生成"}</div>
                         {/* 链路日期：第1行采购时间(order_date) / 第2行付款时间(pay_date) —— KK 2026-12-04 */}
                         <div style={{ ...td, fontSize: 10.5, lineHeight: 1.35, padding: "5px 6px" }}
                           title={`采购 ${r.order_date || (String(r.created_at || "").slice(0, 10) || "—")} · 录入 ${String(r.created_at || "").slice(0, 10) || "—"} · 付款 ${r.pay_date || "未付"}`}>
@@ -7614,13 +7614,13 @@ function Purchase() {
                           <div style={{ color: r.pay_date ? C.sub : C.faint }}>付 {dshort(r.pay_date) || "—"}</div>
                         </div>
                         <div style={{ ...td, color: C.sub }}>{r.store || "—"}</div>
-                        <div style={{ ...td, color: C.sub }}>
+                        <div style={{ ...td, ...wrapTd, color: C.sub }} title={r.supplier || ""}>
                           {isOrdered(r) ? (r.supplier || "—")
                             : <span style={{ color: C.watch, fontSize: 11, fontWeight: 600 }}>待下单</span>}
                         </div>
-                        <div style={{ ...td, lineHeight: 1.3 }} title={`${r.product_name || ""}${r.sku ? " · " + r.sku : ""}`}>
+                        <div style={{ ...td, ...wrapTd }} title={`${r.product_name || ""}${r.sku ? " · " + r.sku : ""}`}>
                           <div>{r.product_name || "—"}</div>
-                          {r.sku ? <div style={{ color: C.faint, fontSize: 9.5 }}>{r.sku}</div> : null}
+                          {r.sku ? <div style={{ color: C.faint, fontSize: 9.5, wordBreak: "break-all" }}>{r.sku}</div> : null}
                         </div>
                         <div style={{ ...td, textAlign: "right" }}>{r.qty ?? "—"}</div>
                         <div style={{ ...td, textAlign: "right", color: C.sub }}
@@ -7645,11 +7645,11 @@ function Purchase() {
                             ? <span style={tag(r.buy_type === "线下" ? C.de : C.brand)}>{r.buy_type}</span>
                             : <span style={{ fontSize: 11, color: C.faint }}>—</span>}
                         </div>
-                        <div style={{ ...td, fontSize: 10.5, textAlign: "center", color: r.buy_type === "线下" ? C.faint : C.sub }}
+                        <div style={{ ...td, ...wrapTd, fontSize: 10, textAlign: "center", wordBreak: "break-all", color: r.buy_type === "线下" ? C.faint : C.sub }}
                           title={r.ali_order_no || ""}>
                           {r.ali_order_no || <span style={{ color: C.faint }}>—</span>}
                         </div>
-                        <div style={{ ...td, fontSize: 10.5, textAlign: "center", color: C.sub }} title={r.tracking_no || ""}>
+                        <div style={{ ...td, ...wrapTd, fontSize: 10, textAlign: "center", wordBreak: "break-all", color: C.sub }} title={r.tracking_no || ""}>
                           {r.tracking_no || <span style={{ color: C.faint }}>—</span>}
                         </div>
                         <div style={{ ...td, textAlign: "center" }}
@@ -7685,11 +7685,11 @@ function Purchase() {
                           {canBat && inStockOf(r) > 0 ? (
                             <button onClick={() => openBat(r)}
                               title="就在这一行把「平台 / 店铺 / 批次号 / 数量 / 发货日」填进去"
-                              style={{ marginTop: 3, padding: "2px 8px", background: "transparent", border: `1px dashed ${C.brand}88`, borderRadius: 5, color: C.brand, fontSize: 10.5, fontWeight: 600, cursor: "pointer" }}>
+                              style={{ marginTop: 3, padding: "2px 8px", background: "transparent", border: `1px dashed ${C.brand}88`, borderRadius: 5, color: C.brand, fontSize: 10.5, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" }}>
                               {bs.length ? "+ 再发一批" : "+ 分配发货"}
                             </button>
                           ) : canBat && bs.length > 0 ? (
-                            <div style={{ fontSize: 10, color: C.faint, marginTop: 3 }}>已全部分配</div>
+                            <div style={{ fontSize: 10, color: C.faint, marginTop: 3, whiteSpace: "nowrap" }}>已全部分配</div>
                           ) : null}
                         </div>
                         <div style={{ ...td, textAlign: "center", borderRight: "none" }} onClick={e => e.stopPropagation()}>
