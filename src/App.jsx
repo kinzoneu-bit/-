@@ -6941,6 +6941,7 @@ function POInlineEditor({ r, onSubmit }) {
     unit_price: r.unit_price ?? "", freight: r.freight ?? "", tax_amount: r.tax_amount ?? "",
     currency: r.currency || "CNY", pay_date: r.pay_date || "", warehouse_in_date: r.warehouse_in_date || "",
     pay_terms: r.pay_terms || "", tracking_no: r.tracking_no || "", note: r.note || "",
+    buy_type: r.buy_type || "线上", ali_order_no: r.ali_order_no || "",
   });
   const [base, setBase] = useState(snap);
   const [d, setD] = useState(snap);
@@ -6956,7 +6957,8 @@ function POInlineEditor({ r, onSubmit }) {
   const ro = { ...ip, background: "#eef3f8", color: "#41546a", cursor: "default" };
   const lbl = { display: "block", fontSize: 10.5, color: "#5b6b7c", marginBottom: 3, whiteSpace: "nowrap" };
   const g7 = { display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
-  const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 };
+  const g5 = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8, marginBottom: 8 };
+  const g3 = { display: "grid", gridTemplateColumns: "110px minmax(0, 1fr) minmax(0, 1fr)", gap: 8 };
 
   const save = async () => {
     setBusy(true);
@@ -7002,8 +7004,28 @@ function POInlineEditor({ r, onSubmit }) {
         <div><label style={lbl}>付款日期</label><input type="date" value={d.pay_date} onChange={e => set("pay_date", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>入库日期</label><input type="date" value={d.warehouse_in_date} onChange={e => set("warehouse_in_date", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>付款条件</label><input value={d.pay_terms} onChange={e => set("pay_terms", e.target.value)} placeholder="全款 / 30% 定金" style={ip} /></div>
-        <div><label style={lbl}>追踪号</label><input value={d.tracking_no} onChange={e => set("tracking_no", e.target.value)} style={ip} /></div>
         <div><label style={lbl}>备注</label><input value={d.note} onChange={e => set("note", e.target.value)} style={ip} /></div>
+        <div />
+      </div>
+
+      {/* 线上线下 / 1688单号 / 物流单号（KK 2026-12-04）：选「线下」时 1688 单号自动置灰不可填 */}
+      <div style={g3}>
+        <div><label style={lbl}>线上线下</label>
+          <select value={d.buy_type} onChange={e => setD(x => ({ ...x, buy_type: e.target.value, ali_order_no: e.target.value === "线下" ? "" : x.ali_order_no }))} style={ip}>
+            <option value="线上">线上</option>
+            <option value="线下">线下</option>
+          </select>
+        </div>
+        <div><label style={lbl}>1688 单号{d.buy_type === "线下" ? "（线下不填）" : ""}</label>
+          <input value={d.buy_type === "线下" ? "" : d.ali_order_no}
+            disabled={d.buy_type === "线下"}
+            onChange={e => set("ali_order_no", e.target.value)}
+            placeholder={d.buy_type === "线下" ? "线下采购无需 1688 单号" : "1688 订单号"}
+            style={d.buy_type === "线下" ? { ...ip, background: "#eef0f3", color: "#9aa8b6", borderColor: "#dde3ea", cursor: "not-allowed" } : ip} />
+        </div>
+        <div><label style={lbl}>物流单号</label>
+          <input value={d.tracking_no} onChange={e => set("tracking_no", e.target.value)} placeholder="快递 / 物流单号" style={ip} />
+        </div>
       </div>
     </div>
   );
@@ -7262,15 +7284,22 @@ function Purchase() {
     const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v) || 0);
     const goods = +(qty * n(f.unit_price)).toFixed(2);
     const total = +(goods + n(f.freight) + n(f.tax_amount)).toFixed(2);
+    const base = {
+      unit_price: f.unit_price === "" ? null : n(f.unit_price),
+      goods_amount: goods, freight: n(f.freight), tax_amount: n(f.tax_amount), total_amount: total,
+      currency: f.currency || "CNY",
+      pay_date: f.pay_date || null, warehouse_in_date: f.warehouse_in_date || null,
+      pay_terms: f.pay_terms || null, tracking_no: f.tracking_no || null, note: f.note || null,
+    };
+    // 线上线下 / 1688单号 是后加字段：库还没 ALTER 时不连累整单保存
+    const extra = { buy_type: f.buy_type || null, ali_order_no: f.ali_order_no || null };
     return askPwd(async () => {
-      const { error } = await supabase.from("purchase_records").update({
-        unit_price: f.unit_price === "" ? null : n(f.unit_price),
-        goods_amount: goods, freight: n(f.freight), tax_amount: n(f.tax_amount), total_amount: total,
-        currency: f.currency || "CNY",
-        pay_date: f.pay_date || null, warehouse_in_date: f.warehouse_in_date || null,
-        pay_terms: f.pay_terms || null, tracking_no: f.tracking_no || null, note: f.note || null,
-      }).eq("id", r.id);
-      if (error) throw error;
+      let { error } = await supabase.from("purchase_records").update({ ...base, ...extra }).eq("id", r.id);
+      if (error && /buy_type|ali_order_no|schema cache|column/i.test(error.message || "")) {
+        const r2 = await supabase.from("purchase_records").update(base).eq("id", r.id);
+        if (r2.error) throw r2.error;
+        alert("「线上线下 / 1688单号」字段还没建，这次只存了价格日期。\n请在 Supabase SQL Editor 跑一次 sql/purchase_records_buy_channel.sql，跑完再刷新页面。");
+      } else if (error) throw error;
       await load();
     }, "修改采购单 · 价格 / 日期 / 备注");
   };
@@ -7423,7 +7452,8 @@ function Purchase() {
   // 一屏装下（KK 2026-12-04）：全部列按「文字刚好放得下」定死宽度，不再用 1fr 撑（撑了会挤中间的金额列）。
   // 末尾留一个 minmax(0,1fr) 空白列把表头蓝条拉到面板右边，多出来的宽度都吃在这里，不挤压任何数据列。
   // 链路日期 = 采购日期 + 付款日期 两行；单号 9 位必须整段可见。
-  const GRID = "18px 88px 58px 48px 68px 118px 40px 78px 78px 78px 64px 62px 88px 74px minmax(0, 1fr)";
+  // 新增 线上线下 / 1688单号 / 物流单号 三列（KK 2026-12-04 15:40），挤在「已付/状态」与「收货」之间。
+  const GRID = "12px 80px 54px 44px 62px 96px 36px 74px 76px 76px 56px 80px 80px 60px 60px 78px 72px minmax(0, 1fr)";
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "5px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   // 表格里的日期只显示 MM-DD，完整日期放 title（2026 年数据，年份不重复占位）
@@ -7538,7 +7568,7 @@ function Purchase() {
 
           {!loading && roleReady && (
             <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxWidth: "100%" }}>
-              <div style={{ minWidth: 960 }}>
+              <div style={{ minWidth: 1096 }}>
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
@@ -7550,6 +7580,9 @@ function Purchase() {
                   <div style={{ ...th, textAlign: "right" }}>单价</div>
                   <div style={{ ...th, textAlign: "right" }}>总额 ¥</div>
                   <div style={{ ...th, textAlign: "right" }}>已付 / 状态</div>
+                  <div style={{ ...th, textAlign: "center" }} title="线上采购（1688/淘宝）或线下采购（直接找厂家）；选线下时 1688 单号自动变灰">线上线下</div>
+                  <div style={{ ...th, textAlign: "center" }}>1688单号</div>
+                  <div style={{ ...th, textAlign: "center" }}>物流单号</div>
                   <div style={{ ...th, textAlign: "center" }}>收货</div>
                   <div style={{ ...th, textAlign: "center", color: "#cfe0f7" }}>剩余库存</div>
                   <div style={{ ...th, textAlign: "center" }} title="按平台·店铺分配的发货数量，一批一行">分配</div>
@@ -7605,6 +7638,19 @@ function Purchase() {
                         <div style={{ ...td, textAlign: "right" }}>
                           <div style={{ fontSize: 11.5 }}>{purMoney(r.pay_sum)}</div>
                           <div style={{ marginTop: 2 }}><span style={tag(PUR_PAY_TONE[pst])}>{PUR_PAY_LABEL[pst] || pst}</span></div>
+                        </div>
+                        {/* 线上线下 / 1688单号 / 物流单号（KK 2026-12-04 15:40） */}
+                        <div style={{ ...td, textAlign: "center" }}>
+                          {r.buy_type
+                            ? <span style={tag(r.buy_type === "线下" ? C.de : C.brand)}>{r.buy_type}</span>
+                            : <span style={{ fontSize: 11, color: C.faint }}>—</span>}
+                        </div>
+                        <div style={{ ...td, fontSize: 10.5, textAlign: "center", color: r.buy_type === "线下" ? C.faint : C.sub }}
+                          title={r.ali_order_no || ""}>
+                          {r.ali_order_no || <span style={{ color: C.faint }}>—</span>}
+                        </div>
+                        <div style={{ ...td, fontSize: 10.5, textAlign: "center", color: C.sub }} title={r.tracking_no || ""}>
+                          {r.tracking_no || <span style={{ color: C.faint }}>—</span>}
                         </div>
                         <div style={{ ...td, textAlign: "center" }}
                           title={r.warehouse_in_date ? `入库日 ${r.warehouse_in_date}` : (needRecv(r) ? "还没入库" : "未填入库日")}>
