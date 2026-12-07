@@ -5441,8 +5441,11 @@ function OrderSummary() {
     return true;
   });
   // 汇率按整体反推，与订单记录页一致
-  const convSum = view.reduce((a, r) => a + Number(r.converted || 0), 0);
-  const netSum = view.reduce((a, r) => a + Number(r.net_revenue || 0), 0);
+  // 汇率反推必须成对取数：只用「net_revenue 和 converted 都有值」的行
+  // （亚马逊没有 net_revenue，若把它的 converted 算进分子，会把汇率整体拉高，商品营业额虚增）— KK 2026-12-07
+  const fxPair = view.filter(r => Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0);
+  const convSum = fxPair.reduce((a, r) => a + Number(r.converted || 0), 0);
+  const netSum = fxPair.reduce((a, r) => a + Number(r.net_revenue || 0), 0);
   const fx = netSum > 0 ? convSum / netSum : 7.2;
 
   // 按平台 SKU 汇总（与库存页中文名一一对应）；退款行不进销量与营业额，但退款损失进毛利
@@ -5806,7 +5809,12 @@ function OrderRecords() {
   const gpSum = view.reduce((s, r) => s + Number(gpOf(r) || 0), 0);
   const convSum = view.reduce((s, r) => (isRefund(r) ? s : s + convOf(r)), 0);
   const netEurSum = view.reduce((s, r) => (isRefund(r) ? s : s + netEurOf(r)), 0);
-  const fxAvg = sum("net_revenue") > 0 ? sum("converted") / sum("net_revenue") : 7.2;   // 各行汇率可能不同，用整体反推
+  // 汇率反推：只取「非退款 + net_revenue 与 converted 都有值」的行成对计算
+  // （旧写法把亚马逊的 converted 算进分子，但亚马逊没有 net_revenue，导致汇率被拉高、营业额虚增）— KK 2026-12-07
+  const fxPairRows = view.filter(r => !isRefund(r) && Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0);
+  const fxAvg = fxPairRows.length
+    ? fxPairRows.reduce((a, r) => a + Number(r.converted || 0), 0) / fxPairRows.reduce((a, r) => a + Number(r.net_revenue || 0), 0)
+    : 7.2;
   // 营业额只算正常销售单：退款单售价已全额退回，放进分母会把毛利率压低 (KK 2026-11-26)
   const ttcCny = sumOK("revenue_ttc") * fxAvg;
   const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
