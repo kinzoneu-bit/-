@@ -5652,10 +5652,15 @@ function OrderRecords() {
     return Number((convOf(r) - Number(r.landed_cost || 0) * Number(r.qty || 1)).toFixed(2));
   };
   // 毛利率唯一口径：【含税】分母 = 客户实付 revenue_ttc（税局按交易额计税，含税才对得上账单）
+  // 汇率用【该行自己的实际折算率】converted/net_revenue，不用 fx_rates 表 ——
+  //   因为 fx_rates 后来补录过（1-6月改 7.7），但订单当年是按 7.2 折算的，
+  //   两边不一致会让「毛利按7.2、营业额按7.7」，毛利率被凭空压低 6.5% — KK 2026-12-07
   // 全站所有页面/行/合计都必须调这一个函数，不再读写库里的 gross_margin 字段
-  // （该字段历史值按去税算，直接读会让同一页出现两个分母）— KK 2026-12-07 定
   const gmOf = (r) => {
-    const g = gpOf(r), base = Number(r.revenue_ttc || 0) * rowRate(r);
+    const g = gpOf(r);
+    const net = Number(r.net_revenue || 0), conv = Number(r.converted || 0);
+    const rate = (net > 0 && conv > 0) ? conv / net : rowRate(r);
+    const base = Number(r.revenue_ttc || 0) * rate;
     return (g === null || !(base > 0)) ? null : g / base;
   };
   // 列宽总预算约 1420px — 财务口径的合计值最长 11 个字符(¥134,454.79)，按合计值定宽才不会挤成一团
