@@ -5651,6 +5651,13 @@ function OrderRecords() {
     if (!isMano(r)) return null;
     return Number((convOf(r) - Number(r.landed_cost || 0) * Number(r.qty || 1)).toFixed(2));
   };
+  // 毛利率唯一口径：【含税】分母 = 客户实付 revenue_ttc（税局按交易额计税，含税才对得上账单）
+  // 全站所有页面/行/合计都必须调这一个函数，不再读写库里的 gross_margin 字段
+  // （该字段历史值按去税算，直接读会让同一页出现两个分母）— KK 2026-12-07 定
+  const gmOf = (r) => {
+    const g = gpOf(r), base = Number(r.revenue_ttc || 0) * rowRate(r);
+    return (g === null || !(base > 0)) ? null : g / base;
+  };
   // 列宽总预算约 1420px — 财务口径的合计值最长 11 个字符(¥134,454.79)，按合计值定宽才不会挤成一团
   // 文字型三列（订单号/产品/sku）用 minmax + fr，宽屏自动吃掉余量，窄屏也不会撑破
   const OC = [
@@ -5775,9 +5782,10 @@ function OrderRecords() {
     if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
     if (isMano(r) && c.k === "converted") return money(convOf(r));
     if (isMano(r) && c.k === "gross_profit") { const g = gpOf(r); return g === null ? "—" : money(g); }
-    if (isMano(r) && c.k === "gross_margin") {
-      const g = gpOf(r), base = Number(r.revenue_ttc || 0) * rowRate(r);
-      return (g === null || !(base > 0)) ? "—" : (g / base * 100).toFixed(2) + "%";
+    // 毛利率：统一走 gmOf（含税分母），Mano / CD / Amazon 同一套算法
+    if (c.k === "gross_margin") {
+      const m = gmOf(r);
+      return m === null ? "—" : (m * 100).toFixed(2) + "%";
     }
     const v = r[c.k];
     if (c.t === "money") return money(v);
