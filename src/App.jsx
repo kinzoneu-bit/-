@@ -5457,7 +5457,7 @@ function OrderSummary() {
     const q = Number(r.qty || 0);
     const gp = Number(r.gross_profit || 0);
     if (isRef(r)) { e.returns += q; e.gp += gp; }
-    else { e.sales += q; e.revenue += Number(r.revenue_ttc || 0) * fx; e.gp += gp; }
+    else { e.sales += q; e.revenue += Number(r.revenue_ttc || 0) * ((Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0) ? Number(r.converted) / Number(r.net_revenue) : fx); e.gp += gp; }
   });
   const list = Object.values(bySku).sort((a, b) => b.sales - a.sales || b.revenue - a.revenue);
   const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
@@ -5816,7 +5816,10 @@ function OrderRecords() {
     ? fxPairRows.reduce((a, r) => a + Number(r.converted || 0), 0) / fxPairRows.reduce((a, r) => a + Number(r.net_revenue || 0), 0)
     : 7.2;
   // 营业额只算正常销售单：退款单售价已全额退回，放进分母会把毛利率压低 (KK 2026-11-26)
-  const ttcCny = sumOK("revenue_ttc") * fxAvg;
+  // 逐行乘该行自己的实际汇率，保证「合计 = 各行之和」（用平均汇率相乘时，合计与行永远对不上）— KK 2026-12-07
+  const rowFx = (r) => (Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0)
+    ? Number(r.converted) / Number(r.net_revenue) : fxAvg;
+  const ttcCny = view.reduce((s, r) => isRefund(r) ? s : s + Number(r.revenue_ttc || 0) * rowFx(r), 0);
   const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
   // 到仓价合计 = 单价 × 数量，只算没退款的行（退款行的货值已体现在退款损失里，重复加会虚增成本）
   const costSum = view.reduce((s, r) => (isRefund(r) ? s : s + Number(r.landed_cost || 0) * Number(r.qty || 1)), 0);
