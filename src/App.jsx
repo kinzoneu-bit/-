@@ -5409,7 +5409,7 @@ function OrderSummary() {
   useEffect(() => {
     let alive = true;
     Promise.all([
-      supabase.from("order_records").select("order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,revenue_ttc,converted,net_revenue,gross_profit").limit(5000),
+      supabase.from("order_records").select("order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht").limit(5000),
       supabase.from("inventory").select("sku,product_name,platform").limit(5000),
     ]).then(([or, iv]) => {
       if (!alive) return;
@@ -5430,7 +5430,9 @@ function OrderSummary() {
   const scope = `${PLATFORM_LABEL[plat] || "全部平台"} / ${account || "全部账号"} / ${period}`;
 
   // 按平台 / 账号 / 日期周期过滤；老数据无 platform 视为亚马逊
+  // 直发单（Seller 模式）SKU 与真实商品不符，已整体剔出核算 — KK 2026-12-07
   const view = rows.filter(r => {
+    if (r.pnl_exclude) return false;
     if (plat && (r.platform || "amazon") !== plat) return false;
     if (account && (r.store || "") !== account) return false;
     const day = String(r.order_date || "").slice(0, 10);
@@ -5489,7 +5491,13 @@ function OrderSummary() {
         <span style={{ fontSize: 11, color: C.faint }}>~</span>
         <input type="date" value={toDate} min={fromDate || undefined} onChange={e => setToDate(e.target.value)}
           title="截止日期" aria-label="截止日期" style={selStyle(!!toDate, 140)} />
-        <div style={{ marginLeft: "auto" }}>
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
+          {rows.some(r => r.pnl_exclude) && (
+            <span title="Cdiscount 直发（Seller）订单的 SKU 与真实商品不符，已整体剔出本核算 — KK 2026-12-07"
+              style={{ fontSize: 11, color: C.faint }}>
+              已剔除直发 {rows.filter(r => r.pnl_exclude).length} 行
+            </span>
+          )}
           <span style={{ fontSize: 12, color: C.brand, fontWeight: 600, padding: "3px 10px", borderRadius: 6, background: C.panel, border: `1px solid ${C.line}` }}>订单记录汇总</span>
         </div>
       </div>
@@ -5603,6 +5611,7 @@ function OrderRecords() {
     return dup ? `${s}（${PLATFORM_LABEL[fPlat] || fPlat}）` : s;
   };
   const view = rows.filter(r => {
+    if (r.pnl_exclude) return false;               // 直发单已剔出核算 — KK 2026-12-07
     const p = r.platform || "amazon";              // 老数据没有 platform, 一律视为亚马逊
     if (fPlat && p !== fPlat) return false;
     if (fStore && (r.store || "") !== fStore) return false;
@@ -5863,6 +5872,12 @@ function OrderRecords() {
           <span title="毛利率 = 毛利总额 ÷ 营业额总额" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             毛利率 {gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}
           </span>
+          {rows.some(r => r.pnl_exclude) && (
+            <span title="Cdiscount 直发（Seller）订单的 SKU 与真实商品不符，已整体剔出核算 — KK 2026-12-07"
+              style={{ fontSize: 11, color: C.faint }}>
+              已剔除直发 {rows.filter(r => r.pnl_exclude).length} 行
+            </span>
+          )}
         </div>
       </div>
 
@@ -8746,13 +8761,13 @@ function CostBook() {
     const m1 = month + "-31";
     Promise.all([
       supabase.from("cost_items").select("*").eq("platform", plat).order("sort_no"),
-      supabase.from("order_records").select("qty,revenue_ttc,vat_amount,commission_amt,service_fee,fbc_fee,eco_tax,refund_loss,net_revenue,gross_profit").eq("platform", plat).gte("order_date", m0).lte("order_date", m1),
+      supabase.from("order_records").select("qty,revenue_ttc,vat_amount,commission_amt,service_fee,fbc_fee,eco_tax,refund_loss,net_revenue,gross_profit,pnl_exclude").eq("platform", plat).gte("order_date", m0).lte("order_date", m1),
       supabase.from("opsfee_monthly").select("category,amount").eq("platform", plat).eq("month", m0),
     ]).then(([ci, orr, opf]) => {
       if (ci.error) setErr("读取 cost_items 失败(请先跑 sql/cost_items.sql): " + ci.error.message);
       else setErr("");
       setItems(ci.data || []);
-      const rows = orr.data || [];
+      const rows = (orr.data || []).filter(r => !r.pnl_exclude);   // 直发单不进成本核算 — KK 2026-12-07
       const s = (k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
       setOrd(rows.length ? {
         n: rows.length, qty: s("qty"), ttc: s("revenue_ttc"), vat: s("vat_amount"),
