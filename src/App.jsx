@@ -3904,9 +3904,18 @@ function InventoryStats() {
   // 收窄角色(黄丹)只给亚马逊, Cdiscount/ManoMano 一律不给看 — KK 2026-11-25 定
   const platView = myStores ? "amazon" : filterPlatform;
   // 平台仓同步(非亚马逊): 当前库存为 0 的 SKU 不展示 — KK 2026-11-25 定
-  const baseRows = useMemo(
-    () => platView === "amazon" ? rows : rows.filter(r => Number(r.stock_qty ?? r.listed_qty ?? 0) > 0),
-    [rows, platView]
+  // ManoMano 再加一层: 在途未上架(上架数量 0 且无上架日期)的批次先不展示, 只看已经上架在库的 — KK 2026-12-11
+  const isManom = platView === "manomano";
+  const isLive = (r) => Number(r.listed_qty || 0) > 0 || !!r.listed_date;
+  const baseRows = useMemo(() => {
+    if (!isManom) return platView === "amazon" ? rows : rows.filter(r => Number(r.stock_qty ?? r.listed_qty ?? 0) > 0);
+    return rows.filter(r => Number(r.stock_qty ?? r.listed_qty ?? 0) > 0 && isLive(r));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, platView]);
+  // 被藏起来的「在途未上架」条数 (ManoMano 专用, 只用于提示)
+  const transitHidden = useMemo(
+    () => isManom ? rows.filter(r => Number(r.stock_qty ?? r.listed_qty ?? 0) > 0 && !isLive(r)).length : 0,
+    [rows, isManom]
   );
   const load = () => {
     let q = supabase.from("inventory").select("*").eq("platform", platView).order("ship_date", { ascending: false });
@@ -4223,12 +4232,14 @@ function InventoryStats() {
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
             {isAmazon
               ? "发货记录标记「已上架」自动生成 · 按批次分块(每批一块底色+描边, 原始批次整批合并一格, 仓库/货发日期逐行) · 可按 仓库/发货批次/款式/ASIN 筛选"
-              : `${PLATFORM_LABEL[platView]} 店铺库存(平台仓同步) · 款式/SKU/到仓价 由雪梅·诗琪维护: 点格子直接改(到仓价回车保存) · 其他字段点行末「✎ 改」`}
+              : `${PLATFORM_LABEL[platView]} 店铺库存(平台仓同步) · 款式/SKU/到仓价 由雪梅·诗琪维护: 点格子直接改(到仓价回车保存) · 其他字段点行末「✎ 改」`
+                + (isManom ? " · 只显示已上架在库, 在途未上架的批次先不显示" : "")}
           </div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ fontSize: 11, color: C.faint }}>
             {hasFilter ? "筛选后" : "共"} {view.length} 条 · {isAmazon ? "上架合计" : "库存合计"} {totalQty} 件 · 当前库存 {totalStock}
+            {transitHidden > 0 && ` · 已隐藏在途未上架 ${transitHidden} 条`}
             {!isAmazon && zeroHidden > 0 && ` · 已隐藏 ${zeroHidden} 个零库存 SKU`}
           </span>
         </div>
@@ -5431,7 +5442,7 @@ function OrderSummary() {
   useEffect(() => {
     let alive = true;
     Promise.all([
-      supabase.from("order_records").select("order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht").limit(5000),
+      supabase.from("order_records").select("order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht").limit(5000),
       supabase.from("inventory").select("sku,product_name,platform").limit(5000),
     ]).then(([or, iv]) => {
       if (!alive) return;
@@ -5485,6 +5496,20 @@ function OrderSummary() {
   const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
     revenue: t.revenue + x.revenue, gp: t.gp + x.gp }), { sales: 0, returns: 0, revenue: 0, gp: 0 });
   const margin = (gp, rev) => rev > 0 ? gp / rev : null;
+  // 跨月退款提示 (KK 2026-12-11 定「保持追溯」口径)：
+  // 退款信息回写原订单行，order_date 不动 → 退货数与退款损失都算在订单发生月，
+  // 退款月不再重复计一笔。跨月的部分要让看表的人知道「这个月的数会被下个月改写」。
+  const mon = (v) => String(v || "").slice(0, 7);
+  const xRef = view.filter(r => isRef(r) && mon(r.refund_date) && mon(r.order_date) && mon(r.refund_date) !== mon(r.order_date));
+  const xRefAmt = xRef.reduce((a, r) => a + Number(r.refund_amt || 0), 0);
+  const xRefByPair = {};
+  xRef.forEach(r => {
+    const k = `${mon(r.order_date)} → ${mon(r.refund_date)}`;
+    const o = xRefByPair[k] || (xRefByPair[k] = { n: 0, amt: 0 });
+    o.n++; o.amt += Number(r.refund_amt || 0);
+  });
+  const xRefTip = Object.keys(xRefByPair).sort().map(k =>
+    `${k}  ${xRefByPair[k].n} 单 €${xRefByPair[k].amt.toFixed(2)}`).join("\n");
   const yuan = (v) => (v < 0 ? "-¥" : "¥") + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pct = (v) => v === null ? "—" : (v * 100).toFixed(2) + "%";
 
@@ -5527,6 +5552,13 @@ function OrderSummary() {
         </div>
       </div>
       {err && <div style={{ color: C.ref, fontSize: 12, marginBottom: 10 }}>读取订单失败：{err}</div>}
+      {/* 追溯口径的可见化：数字会被下个月改写，别让看表的人以为是稳定值 — KK 2026-12-11 定 */}
+      {loaded && xRef.length > 0 && (
+        <div title={"按「订单月 → 退款月」拆：\n" + xRefTip}
+          style={{ fontSize: 11, color: C.faint, marginBottom: 10, cursor: "help" }}>
+          含 {xRef.length} 单跨月退款 €{xRefAmt.toFixed(2)}，已计入订单发生月（退款月不重复计）
+        </div>
+      )}
       {!loaded ? (
         <div style={{ background: C.panel, border: `1px dashed ${C.line}`, borderRadius: 12, padding: 60, textAlign: "center", color: C.faint, fontSize: 13 }}>正在读取订单记录…</div>
       ) : list.length === 0 ? (
