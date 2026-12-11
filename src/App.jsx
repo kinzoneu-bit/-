@@ -147,8 +147,8 @@ const NODE_COLOR = { "正常在途": "#2f9e5e", "未回复·要催": "#b07414", 
 // 超过这个天数没跟进 = 该问了（一周 7 天，留 1 天缓冲）
 const TRACK_GAP_DAYS = 7;
 // 平台 → 账号(店铺) 口径：与订单记录页完全一致 — KK 2026-11-26
-const PLAT_ACCOUNTS = { amazon: OPS_FIXED_STORES, cdiscount: ["梦想"], manomano: ["mano"] };
-// ManoMano 只有一个店，店名就叫 mano（不是亚马逊那家「飞鸟」）— KK 2026-12-11 定
+const PLAT_ACCOUNTS = { amazon: OPS_FIXED_STORES, cdiscount: ["梦想"], manomano: ["飞鸟"] };
+// ManoMano 只有一个店，店名就叫「飞鸟」（与亚马逊的飞鸟是两个平台的同名店，分开各算各的）— KK 2026-12-11 定
 // ===== 亚马逊订单新口径配置 — 订单记录改造说明 2026-12-11 KK 定 =====
 // 税率做成配置表，不写死在计算里：含税价 ÷ (1+税率) × 税率；平台已代扣取实际值、不反算。
 const AMZ_VAT = { FR: 0.20, BE: 0.20, DE: 0.19, IT: 0.22, ES: 0.21, NL: 0.21, IE: 0.23, SE: 0.25, GB: 0.20 };
@@ -1863,7 +1863,7 @@ function Shipments() {
       const { data: all } = await qa;
       if (seq !== loadSeq.current) return;
       // 店铺下拉 = 该平台固定账号 + 库里实际出现过的店 (即使没发货记录也要能选到)
-      // 亚马逊固定 6 家；CD 固定「梦想」；Mano 固定「mano」— 与订单记录页同一口径
+      // 亚马逊固定 6 家；CD 固定「梦想」；Mano 固定「飞鸟」— 与订单记录页同一口径
       const dataStores = [...new Set((all || []).map(r => r.store).filter(Boolean))];
       const base = myStores ? myStores.slice() : (PLAT_ACCOUNTS[platView] || []).slice();
       const st = [...base, ...dataStores.filter(s => !base.includes(s))];
@@ -3963,7 +3963,7 @@ function InventoryStats() {
         });
         setStoreMoney(agg);
         if (platView !== "amazon") {
-          // 该平台固定账号(CD 梦想 / Mano mano) + 库里实际出现过的店，别只靠库里的，否则下拉会缺
+          // 该平台固定账号(CD 梦想 / Mano 飞鸟) + 库里实际出现过的店，别只靠库里的，否则下拉会缺
           const base = PLAT_ACCOUNTS[platView] || [];
           setStoreOpts([...new Set([...base, ...fromDb])].sort());
           return;
@@ -5142,7 +5142,7 @@ function AfterStock() {
   }, []);
   // 写权限白名单 (⚠️ 必须写在 role 的 useState 之后, 否则 TDZ 报错 → 整页白屏)
   const canEdit = ["admin", "fr", "cd_supplier"].includes(role || "");
-  // 店铺候选随平台变：亚马逊 6 家 / Cdiscount「梦想」/ ManoMano「mano」— 与订单记录同一口径
+  // 店铺候选随平台变：亚马逊 6 家 / Cdiscount「梦想」/ ManoMano「飞鸟」— 与订单记录同一口径
   const STORES = (PLAT_ACCOUNTS[platF] || OPS_FIXED_STORES).slice();
 
   const load = () => {
@@ -5693,7 +5693,7 @@ function OrderRecords() {
       });
   }, []);
   // 平台 → 该平台下的店铺 (KK 2026-11-25: 三个平台, 店铺名按系统现有口径生成)
-  // ManoMano 只有一个店, 店名就叫「mano」(不是亚马逊那家「飞鸟」) — KK 2026-12-11 定
+  // ManoMano 只有一个店, 店名就叫「飞鸟」(与亚马逊那家飞鸟同名, 分平台各算各的) — KK 2026-12-11 定
   const PLAT_STORES = PLAT_ACCOUNTS;   // 全局唯一口径 — KK 2026-11-26
   // KK 2026-11-25: 必须先选平台才出店铺, 不再混成一个总表
   const storeOpts = PLAT_STORES[fPlat] || [];
@@ -9077,7 +9077,7 @@ function RateField({ month, canEdit, pwd, onRate }) {
 // 原则：所有成本项必须在这里有位置 —— 能归单的归订单级，归不了单的归店铺级，
 // 连归级都做不到的单列「未归级」，绝不并入其他项。缺失的必须显性标出来，因为它直接影响毛利判断。
 function CostBook() {
-  const PLATS = [["cdiscount", "Cdiscount · 梦想"], ["amazon", "亚马逊六店"], ["manomano", "ManoMano · mano"]];
+  const PLATS = [["cdiscount", "Cdiscount · 梦想"], ["amazon", "亚马逊六店"], ["manomano", "ManoMano · 飞鸟"]];
   const cur = new Date();
   const [plat, setPlat] = useState("cdiscount");
   const [month, setMonth] = useState(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`);
@@ -9554,9 +9554,9 @@ function StockRecon() {
 
 function OpsFee() {
   // 平台维度 (KK 2026-11-25): 亚马逊 = 六店多站点; Cdiscount = 梦想店, 费用口径=回款单服务费;
-  // ManoMano = 只有一个店, 店名 mano (与亚马逊那家飞鸟无关)
+  // ManoMano = 只有一个店, 店名「飞鸟」(与亚马逊那家飞鸟同名, 是两个平台的同名店)
   const PLAT_SITES = { amazon: OPS_SITES, cdiscount: ["CDiscount France"], manomano: ["ManoMano FR"] };
-  const PLAT_STORES_OPS = { amazon: ALL_STORES, cdiscount: ["梦想"], manomano: ["mano"] };
+  const PLAT_STORES_OPS = { amazon: ALL_STORES, cdiscount: ["梦想"], manomano: ["飞鸟"] };
   const [plat, setPlat] = useState("amazon");
   const SITES = PLAT_SITES[plat] || OPS_SITES;
   const MONTHLY_SITE = OPS_MONTHLY_SITE;
@@ -9593,7 +9593,7 @@ function OpsFee() {
     q.then(({ data, error }) => {
         if (error) { alert("读取失败(请先建表 opsfee_monthly): " + error.message); setRows([]); return; }
         setRows(data || []); setLoaded(true);
-        // 店铺清单按平台给: 亚马逊六店(收窄角色只给三家) / Cdiscount=梦想 / ManoMano=mano
+        // 店铺清单按平台给: 亚马逊六店(收窄角色只给三家) / Cdiscount=梦想 / ManoMano=飞鸟
         const base = PLAT_STORES_OPS[plat] || ALL_STORES;
         setStoreOpts(() => (myStores ? base.filter(s => myStores.includes(s)) : base.slice()));
       });
@@ -9968,7 +9968,7 @@ function StoreMonthly() {
 
   const [month, setMonth] = useState(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-01`);
   // 平台切换（KK 2026-11-30）：amz / CD / Mano 一次看一个平台。
-  // 必须分平台 —— ManoMano 的店叫「mano」，与亚马逊的飞鸟是两家不同的店，混在一列会把两个平台的钱加在一起。
+  // 必须分平台 —— ManoMano 的店也叫「飞鸟」，和亚马逊飞鸟同名，混在一列会把两个平台的钱加在一起。
   const [plat, setPlat] = useState("amazon");
   // 汇率按「月」各自记录 (表 fx_rates) 且改动需密码: 见 <RateField />
   const [rate, setRate] = useState(8.0);
@@ -10570,7 +10570,7 @@ function StoreMonthly() {
       )}
 
       <div style={{ marginTop: 10, fontSize: 11, color: C.faint, lineHeight: 1.8 }}>
-        · <b>平台</b> amz / CD / Mano 三个切换，一次只看一个平台的店。ManoMano 的店叫「mano」，和亚马逊的飞鸟<b>分开各算各的</b>，不混在一列；CD 的店是「梦想」<br />
+        · <b>平台</b> amz / CD / Mano 三个切换，一次只看一个平台的店。ManoMano 的店也叫「飞鸟」，和亚马逊飞鸟<b>分开各算各的</b>，不混在一列；CD 的店是「梦想」<br />
         {isCD ? (
           <>
             · <b>订单贡献毛利</b> = 订单记录当月 gross_profit 合计（已扣到仓成本 / 佣金 / FBC 履约费 / 平台服务费 / 环保费 / 退款损失）—— 它是<b>毛利不是收入</b>，所以下面不再重复扣佣金和履约费<br />
