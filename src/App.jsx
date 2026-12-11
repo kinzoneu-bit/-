@@ -5574,6 +5574,9 @@ function OrderRecords() {
   // 退款核实默认只看待核实：已核过的不占屏，运营点开就是待办清单 (KK 2026-11-26)
   const [refOnlyPend, setRefOnlyPend] = useState(true);
   const [refSaving, setRefSaving] = useState(false);
+  // 退款类三项（退款手续费 / 佣金退回 / 数服费退回）平时几乎全是 0.00，
+  // 常驻占三列会把表撑宽、把「是否可售」挤到最右边 → 默认收起，上方小三角点开才展开 (KK 2026-12-11)
+  const [showRefFee, setShowRefFee] = useState(false);
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       if (data && data.user) setOcRole(getUserRole(data.user.email || ""));
@@ -5785,6 +5788,13 @@ function OrderRecords() {
   };
   // 列宽总预算约 1420px — 财务口径的合计值最长 11 个字符(¥134,454.79)，按合计值定宽才不会挤成一团
   // 文字型三列（订单号/产品/sku）用 minmax + fr，宽屏自动吃掉余量，窄屏也不会撑破
+  // 退款类三项：平时几乎全是 0.00 / —，单独成组默认收起，展开时接在「是否可售」之后
+  // 原来它们挤在佣金那一片中间，把「是否可售」顶到最右边，翻表要一路拖 (KK 2026-12-11)
+  const OC_REF_FEE = [
+    { k: "refund_commission", l: "退款手续费", w: 72, t: "eur", tip: "退款时扣的佣金手续费 — 取 RefundCommission；未回写前显示 —" },
+    { k: "commission_refund", l: "佣金退回", w: 66, t: "eur", tip: "退款时退还的佣金 — 取退款事件 Commission；未回写前显示 —" },
+    { k: "digital_fee_refund", l: "数服费退回", w: 72, t: "eur", tip: "退款时退还的数字服务费 — 取退款事件 DigitalServicesFee；未回写前显示 —" },
+  ];
   const OC = [
     // 列宽按「统计行合计值」定：合计最大 ¥134,454.79 / €31,974.62，窄了就会数字互相压到一起 (KK 2026-11-26)
     { k: "idx", l: "序号", w: 38 },
@@ -5814,9 +5824,6 @@ function OrderRecords() {
     // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
     ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
-    ...(view.some(isAmz) ? [{ k: "refund_commission", l: "退款手续费", w: 72, t: "eur", tip: "退款时扣的佣金手续费 — 取 RefundCommission；未回写前显示 —" }] : []),
-    ...(view.some(isAmz) ? [{ k: "commission_refund", l: "佣金退回", w: 66, t: "eur", tip: "退款时退还的佣金 — 取退款事件 Commission；未回写前显示 —" }] : []),
-    ...(view.some(isAmz) ? [{ k: "digital_fee_refund", l: "数服费退回", w: 72, t: "eur", tip: "退款时退还的数字服务费 — 取退款事件 DigitalServicesFee；未回写前显示 —" }] : []),
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
@@ -5835,6 +5842,8 @@ function OrderRecords() {
     // 是否退款 → 统一叫「退货」；是否可售所有平台都显示（Mano 后续有退货也要能标）— KK 2026-12-03
     { k: "refund", l: "退货", w: 60, tip: "该单是否退货/退款：云端每日读平台订单状态自动标记；退款金额与净损失见悬停" },
     { k: "refund_saleable", l: "是否可售", w: 76, tip: "退回的货能不能再卖：可售=货值冲回，不可售=全损，待核实=运营还没标" },
+    // 退款三项费用挪到「是否可售」之后，且默认收起 — KK 2026-12-11
+    ...(view.some(isAmz) && showRefFee ? OC_REF_FEE : []),
   ];
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
@@ -6008,6 +6017,8 @@ function OrderRecords() {
   const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
   // 到仓价合计 = 单价 × 数量，只算没退款的行（退款行的货值已体现在退款损失里，重复加会虚增成本）
   const costSum = view.reduce((s, r) => (isRefund(r) ? s : s + Number(r.landed_cost || 0) * Number(r.qty || 1)), 0);
+  // 折叠条只有亚马逊视图才有；它的高度要从表格限高里扣掉，否则底部会顶出屏幕
+  const showRefFeeBar = loaded && view.length > 0 && view.some(isAmz);
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
@@ -6098,10 +6109,29 @@ function OrderRecords() {
 
       {!loaded && <div style={{ padding: 30, textAlign: "center", color: C.faint }}>加载中…</div>}
 
+      {/* 退款类三列的折叠开关：平时这三项几乎全 0，收起来让表窄一点、「是否可售」不用拖到最右。
+          有数据的单数露在按钮上，收着也知道有没有东西可看 (KK 2026-12-11) */}
+      {showRefFeeBar && (() => {
+        const feeRows = view.filter(r => Number(r.refund_commission || 0) !== 0 || Number(r.commission_refund || 0) !== 0 || Number(r.digital_fee_refund || 0) !== 0);
+        const feeSum = feeRows.reduce((a, r) => a + Number(r.commission_refund || 0) + Number(r.digital_fee_refund || 0) - Math.abs(Number(r.refund_commission || 0)), 0);
+        return (
+          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: 6 }}>
+            <button onClick={() => setShowRefFee(v => !v)}
+              title={showRefFee
+                ? "收起退款手续费 / 佣金退回 / 数服费退回"
+                : `展开退款手续费 / 佣金退回 / 数服费退回三列${feeRows.length ? `（当前筛选下 ${feeRows.length} 单有数，净额 ${eur(feeSum)}）` : ""}`}
+              style={{ display: "flex", alignItems: "center", gap: 7, padding: "4px 10px", background: showRefFee ? C.panel2 : "transparent", border: `1px solid ${showRefFee ? C.brand : C.line}`, borderRadius: 6, color: showRefFee ? C.ink : (feeRows.length ? C.sub : C.faint), fontSize: 11, fontWeight: showRefFee ? 600 : 400, cursor: "pointer", fontFamily: "inherit" }}>
+              <span style={{ display: "inline-block", fontSize: 9, lineHeight: 1, color: showRefFee ? C.brand : C.faint, transform: showRefFee ? "rotate(90deg)" : "none", transition: "transform .15s" }}>▶</span>
+              退款类费用 3 项{feeRows.length ? ` · ${feeRows.length} 单` : ""}
+            </button>
+          </div>
+        );
+      })()}
+
       {/* 表格自己滚动（限高），表头才能真正粘住 —— 原来只 overflow:auto 不限高，
           实际滚动的是整个页面，sticky 表头形同虚设 (KK 2026-12-11 反馈看不见列名) */}
       {loaded && view.length > 0 && (
-        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxHeight: "calc(100vh - 170px)", overscrollBehavior: "contain" }}>
+        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxHeight: showRefFeeBar ? "calc(100vh - 200px)" : "calc(100vh - 170px)", overscrollBehavior: "contain" }}>
           <div style={{ minWidth: OC_W + 306 }}>
             <div style={{ position: "sticky", top: 0, zIndex: 3, boxShadow: "0 6px 12px -8px rgba(0,0,0,.75)" }}>
             <div style={{ display: "grid", gridTemplateColumns: OC_GRID, background: "#1f3a68", fontSize: 10, color: "#fff", fontWeight: 600, letterSpacing: 0.2 }}>
