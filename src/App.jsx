@@ -6055,10 +6055,12 @@ function OrderRecords() {
 
       {!loaded && <div style={{ padding: 30, textAlign: "center", color: C.faint }}>加载中…</div>}
 
+      {/* 表格自己滚动（限高），表头才能真正粘住 —— 原来只 overflow:auto 不限高，
+          实际滚动的是整个页面，sticky 表头形同虚设 (KK 2026-12-11 反馈看不见列名) */}
       {loaded && view.length > 0 && (
-        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto" }}>
+        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxHeight: "calc(100vh - 170px)", overscrollBehavior: "contain" }}>
           <div style={{ minWidth: OC_W + 306 }}>
-            <div style={{ position: "sticky", top: 0, zIndex: 3 }}>
+            <div style={{ position: "sticky", top: 0, zIndex: 3, boxShadow: "0 6px 12px -8px rgba(0,0,0,.75)" }}>
             <div style={{ display: "grid", gridTemplateColumns: OC_GRID, background: "#1f3a68", fontSize: 10, color: "#fff", fontWeight: 600, letterSpacing: 0.2 }}>
               {OC.map(c => <div key={c.k} title={c.tip || c.l} style={{ padding: "9px 6px", lineHeight: 1.45, borderRight: `1px solid #2a4a78`, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.l}</div>)}
             </div>
