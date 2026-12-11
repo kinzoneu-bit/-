@@ -5654,6 +5654,9 @@ function OrderRecords() {
   // 退款类三项（退款手续费 / 佣金退回 / 数服费退回）平时几乎全是 0.00，
   // 常驻占三列会把表撑宽、把「是否可售」挤到最右边 → 默认收起，上方小三角点开才展开 (KK 2026-12-11)
   const [showRefFee, setShowRefFee] = useState(false);
+  // 中间这一整段财务明细（VAT / 去税收入 / 运费 / 运费税 / 佣金 / FBA配送费 / 数字服务费 / 促销券 / 运费返点）
+  // 看总数时并不需要逐列，默认收起成一组，上方三角点开 — KK 2026-12-11
+  const [showFeeDetail, setShowFeeDetail] = useState(false);
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       if (data && data.user) setOcRole(getUserRole(data.user.email || ""));
@@ -5872,6 +5875,24 @@ function OrderRecords() {
     { k: "commission_refund", l: "佣金退回", w: 66, t: "eur", tip: "退款时退还的佣金 — 取退款事件 Commission；未回写前显示 —" },
     { k: "digital_fee_refund", l: "数服费退回", w: 72, t: "eur", tip: "退款时退还的数字服务费 — 取退款事件 DigitalServicesFee；未回写前显示 —" },
   ];
+  // 财务明细整组（VAT → 运费返点）：看着像一条账单链，逐列摆出来太占宽，
+  // 收成一组默认隐藏，点顶部三角展开 — KK 2026-12-11
+  const OC_FEE_DETAIL = [
+    { k: "vat_amount", l: "VAT", w: 72, t: "eur", tip: "售价里含的 VAT — 亚马逊按站点税率拆出" },
+    { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
+    // 运费收入项：客户支付的运费+运费税（API ItemCharge.ShippingCharge/ShippingTax），回写后出真值 (KK 2026-12-11)
+    ...(view.some(isAmz) ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — 取 ItemCharge.ShippingCharge；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "shipping_tax", l: "运费税", w: 62, t: "eur", tip: "运费对应税费 — 取 ItemCharge.ShippingTax；未回写前显示 —" }] : []),
+    // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
+    // 销售佣金折扣、环保金亚马逊后台没有 → 不设列（KK 明确）
+    // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
+    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 按合同 15%（HT 基数）暂估；亚马逊=商品价格的销售佣金" },
+    ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
+    // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
+    ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
+  ];
   const OC = [
     // 列宽按「统计行合计值」定：合计最大 ¥134,454.79 / €31,974.62，窄了就会数字互相压到一起 (KK 2026-11-26)
     { k: "idx", l: "序号", w: 38 },
@@ -5887,20 +5908,8 @@ function OrderRecords() {
     // 预留到 6 位数（€999999.99 / ¥999999.99）都不截断，写死避免每次都靠肉眼发现
     { k: "qty", l: "数量", w: 46 },
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
-    { k: "vat_amount", l: "VAT", w: 72, t: "eur" },
-    { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
-    // 运费收入项：客户支付的运费+运费税（API ItemCharge.ShippingCharge/ShippingTax），回写后出真值 (KK 2026-12-11)
-    ...(view.some(isAmz) ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — 取 ItemCharge.ShippingCharge；未回写前显示 —" }] : []),
-    ...(view.some(isAmz) ? [{ k: "shipping_tax", l: "运费税", w: 62, t: "eur", tip: "运费对应税费 — 取 ItemCharge.ShippingTax；未回写前显示 —" }] : []),
-    // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
-    // 销售佣金折扣、环保金亚马逊后台没有 → 不设列（KK 明确）
-    // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
-    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 按合同 15%（HT 基数）暂估；亚马逊=商品价格的销售佣金" },
-    ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
-    ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
-    // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
-    ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
-    ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
+    // VAT → 运费返点 这一整段财务明细收成一组，默认隐藏，展开后接在「售价」之后 (KK 2026-12-11)
+    ...(showFeeDetail ? OC_FEE_DETAIL : []),
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
@@ -6094,8 +6103,10 @@ function OrderRecords() {
   const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
   // 到仓价合计 = 单价 × 数量，只算没退款的行（退款行的货值已体现在退款损失里，重复加会虚增成本）
   const costSum = view.reduce((s, r) => (isRefund(r) ? s : s + Number(r.landed_cost || 0) * Number(r.qty || 1)), 0);
-  // 折叠条只有亚马逊视图才有；它的高度要从表格限高里扣掉，否则底部会顶出屏幕
+  // 退款费用条只有亚马逊视图才有
   const showRefFeeBar = loaded && view.length > 0 && view.some(isAmz);
+  // 财务明细条所有平台都有（VAT / 去税收入 / 佣金 CD、Mano 也有）—— 有条子就从表格限高里扣高度
+  const showToggleBar = loaded && view.length > 0;
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
@@ -6186,21 +6197,37 @@ function OrderRecords() {
 
       {!loaded && <div style={{ padding: 30, textAlign: "center", color: C.faint }}>加载中…</div>}
 
-      {/* 退款类三列的折叠开关：平时这三项几乎全 0，收起来让表窄一点、「是否可售」不用拖到最右。
-          有数据的单数露在按钮上，收着也知道有没有东西可看 (KK 2026-12-11) */}
-      {showRefFeeBar && (() => {
+      {/* 两个折叠开关并排：① 财务明细整组（VAT→运费返点）② 退款类费用三项。
+          平时都收着，表就只剩 售价/到手/毛利 这条主线；要逐项核账时点三角展开 (KK 2026-12-11) */}
+      {showToggleBar && (() => {
         const feeRows = view.filter(r => Number(r.refund_commission || 0) !== 0 || Number(r.commission_refund || 0) !== 0 || Number(r.digital_fee_refund || 0) !== 0);
         const feeSum = feeRows.reduce((a, r) => a + Number(r.commission_refund || 0) + Number(r.digital_fee_refund || 0) - Math.abs(Number(r.refund_commission || 0)), 0);
+        const s = (k) => view.reduce((a, r) => a + Number(r[k] || 0), 0);
+        const commSum = s("commission_amt");
+        const fbaSum = s("service_fee");
+        const detailTip = OC_FEE_DETAIL.map(c => c.l).join(" / ");
+        const bt = (on) => ({ display: "flex", alignItems: "center", gap: 7, padding: "4px 10px", background: on ? C.panel2 : "transparent", border: `1px solid ${on ? C.brand : C.line}`, borderRadius: 6, color: on ? C.ink : C.sub, fontSize: 11, fontWeight: on ? 600 : 400, cursor: "pointer", fontFamily: "inherit" });
+        const arrow = (on) => ({ display: "inline-block", fontSize: 9, lineHeight: 1, color: on ? C.brand : C.faint, transform: on ? "rotate(90deg)" : "none", transition: "transform .15s" });
         return (
-          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: 6 }}>
-            <button onClick={() => setShowRefFee(v => !v)}
-              title={showRefFee
-                ? "收起退款手续费 / 佣金退回 / 数服费退回"
-                : `展开退款手续费 / 佣金退回 / 数服费退回三列${feeRows.length ? `（当前筛选下 ${feeRows.length} 单有数，净额 ${eur(feeSum)}）` : ""}`}
-              style={{ display: "flex", alignItems: "center", gap: 7, padding: "4px 10px", background: showRefFee ? C.panel2 : "transparent", border: `1px solid ${showRefFee ? C.brand : C.line}`, borderRadius: 6, color: showRefFee ? C.ink : (feeRows.length ? C.sub : C.faint), fontSize: 11, fontWeight: showRefFee ? 600 : 400, cursor: "pointer", fontFamily: "inherit" }}>
-              <span style={{ display: "inline-block", fontSize: 9, lineHeight: 1, color: showRefFee ? C.brand : C.faint, transform: showRefFee ? "rotate(90deg)" : "none", transition: "transform .15s" }}>▶</span>
-              退款类费用 3 项{feeRows.length ? ` · ${feeRows.length} 单` : ""}
+          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, marginBottom: 6 }}>
+            <button onClick={() => setShowFeeDetail(v => !v)}
+              title={showFeeDetail
+                ? `收起${detailTip}（${OC_FEE_DETAIL.length} 项）`
+                : `展开 ${detailTip} 共 ${OC_FEE_DETAIL.length} 列（当前筛选：佣金 ${eur(commSum)}${fbaSum ? ` · FBA配送费 ${eur(fbaSum)}` : ""}）`}
+              style={bt(showFeeDetail)}>
+              <span style={arrow(showFeeDetail)}>▶</span>
+              费用明细 {OC_FEE_DETAIL.length} 项{!showFeeDetail && commSum ? ` · 佣金 ${eur(commSum)}` : ""}
             </button>
+            {showRefFeeBar && (
+              <button onClick={() => setShowRefFee(v => !v)}
+                title={showRefFee
+                  ? "收起退款手续费 / 佣金退回 / 数服费退回"
+                  : `展开退款手续费 / 佣金退回 / 数服费退回三列${feeRows.length ? `（当前筛选下 ${feeRows.length} 单有数，净额 ${eur(feeSum)}）` : ""}`}
+                style={bt(showRefFee)}>
+                <span style={arrow(showRefFee)}>▶</span>
+                退款类费用 3 项{feeRows.length ? ` · ${feeRows.length} 单` : ""}
+              </button>
+            )}
           </div>
         );
       })()}
@@ -6208,7 +6235,7 @@ function OrderRecords() {
       {/* 表格自己滚动（限高），表头才能真正粘住 —— 原来只 overflow:auto 不限高，
           实际滚动的是整个页面，sticky 表头形同虚设 (KK 2026-12-11 反馈看不见列名) */}
       {loaded && view.length > 0 && (
-        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxHeight: showRefFeeBar ? "calc(100vh - 200px)" : "calc(100vh - 170px)", overscrollBehavior: "contain" }}>
+        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxHeight: showToggleBar ? "calc(100vh - 200px)" : "calc(100vh - 170px)", overscrollBehavior: "contain" }}>
           <div style={{ minWidth: OC_W + 306 }}>
             <div style={{ position: "sticky", top: 0, zIndex: 3, boxShadow: "0 6px 12px -8px rgba(0,0,0,.75)" }}>
             <div style={{ display: "grid", gridTemplateColumns: OC_GRID, background: "#1f3a68", fontSize: 10, color: "#fff", fontWeight: 600, letterSpacing: 0.2 }}>
