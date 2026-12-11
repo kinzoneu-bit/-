@@ -5909,8 +5909,13 @@ function OrderRecords() {
     // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
     // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
     { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "ManoMano = 计佣基数(去税收入 − 卖家券)×20%，与后台台账逐单核对一致；CD 取接口真值；亚马逊=商品价格的销售佣金" },
-    // 环保金(生态贡献金)：ManoMano 后台台账 ECO_CONTRIBUTION，按件收，法国电气类 €0.53/件
-    ...(isManoView ? [{ k: "eco_tax", l: "环保金", w: 60, t: "eur", tip: "生态贡献金 — ManoMano 台账 ECO_CONTRIBUTION_VAT_EXCL；API 不返回，按品类定额 €0.53/件" }] : []),
+    // 环保金(生态贡献金)：ManoMano 后台台账 ECO_CONTRIBUTION €0.53/件；CD = 账单「生产者延伸费」(D3E / Eco Emballage)
+    //   KK 2026-12-12：CD 这行要有 —— 12-11 做 Mano 折叠栏时按「亚马逊库里全空」一刀切关掉，CD 被连坐，补回
+    ...(isManoView || view.some(r => (r.platform || "amazon") === "cdiscount")
+      ? [{ k: "eco_tax", l: "环保金", w: 60, t: "eur", tip: isManoView
+          ? "生态贡献金 — ManoMano 台账 ECO_CONTRIBUTION_VAT_EXCL；API 不返回，按品类定额 €0.53/件"
+          : "环保金/生产者延伸费 — CD 账单 Facture service (D3E / Eco Emballage)，按单归集；库里 42 单有值" }]
+      : []),
     ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
     // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
@@ -5938,7 +5943,7 @@ function OrderRecords() {
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
       : []),
-    // 环保金 eco_tax 库里全空 → 整表不设列 (KK 2026-12-11)
+    // 环保金列已在上方「费用明细」折叠组 (OC_FEE_DETAIL) 里按平台显示 — KK 2026-12-12 补回 CD
     // 退货处理费：客户退货入仓时才发生，月底账单回填 — KK 2026-12-02
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "return_fee", l: "退货处理费", w: 78, t: "eur", tip: "退货入仓时平台收取，月底账单回填；未退货为 —" }]
@@ -9851,7 +9856,7 @@ function OpsFee() {
                     <span title={`账单科目：${OPS_CD_HINT[cat]}`} style={{ marginLeft: 6, fontSize: 10, color: C.faint, fontWeight: 500 }}>{OPS_CD_HINT[cat]}</span>
                   )}
                   {plat === "cdiscount" && OPS_CD_ORDER_CATS.includes(cat) && (
-                    <span title="订单记录里已有逐单明细（佣金 commission_amt / 履约 fbc_fee / 环保 eco_tax）。此处录入仅用于与 CD 账单核对总额，不要在毛利里再叠加一次"
+                    <span title="订单明细页有逐单的佣金/FBC/环保细分列（只展示、不参与核算）。新口径下（KK 2026-12-12）本页全部类目整块直接扣，这一类也照常计入"
                       style={{ marginLeft: 6, fontSize: 10, color: "#b07414", border: "1px solid #b07414", borderRadius: 4, padding: "1px 5px", fontWeight: 500 }}>订单级</span>
                   )}
                 </div>
@@ -9998,15 +10003,14 @@ function StoreMonthly() {
     { k: "其他", l: "办公室费用明细", type: "manual" },
     { k: "净利润", type: "net" },
   ];
-  // CD（Cdiscount）科目表 —— 三段式口径（KK 2026-11-30 定版）
-  //   ① 订单贡献毛利 = Σ order_records.gross_profit（订单侧，已扣到仓成本/佣金/FBC/服务费/环保/退款损失）
-  //   ② 平台费用差额 = 账单实扣合计(€) − 订单侧已扣(佣金+FBC+服务费+环保)(€) → ×汇率
-  //      ★ 这一行是「不重复扣」的关键：账单是真金白银，订单侧那三项是标准价目表估算，两者必然不等，差额必须补扣/回加
+  // CD（Cdiscount）科目表 —— 二段直减口径（KK 2026-12-12 定版，取消原来的「平台费用差额」轧差行）
+  //   ① 订单预计毛利 = Σ order_records.gross_profit = 明细页「到手¥ − 到仓成本¥」；明细里的佣金/FBC/环保等细分列只做展示，核算不再逐项参与
+  //   ② 店铺运维费用 = 当月「运维费用」Tab 该店全部类目合计(€) × 汇率 —— 整块直接扣，不再做「账单 − 订单已扣」轧差
   //   ③ 店铺其他费用 = store_other_expense 按店合计（照例拉进来）
   //   店铺利润 = ① − ② − ③ ；净利润 = 店铺利润 − 人工 − 场地（办公室费用是公司级，只在 amz 扣一次，这里不扣）
   const ROWS_CD = [
-    { k: "收入", l: "订单贡献毛利", type: "gp" },
-    { k: "平台费用差额", type: "cddiff" },
+    { k: "收入", l: "订单预计毛利", type: "gp" },
+    { k: "店铺运维费用", type: "cdops" },
     { k: "店铺其他费用", type: "storeother" },
     { k: "店铺利润", type: "calc" },
     { k: "人工", type: "manual" },
@@ -10044,7 +10048,7 @@ function StoreMonthly() {
   //   夏蕾 / 诗琪 / 泺伊 看不到，表格止于「店铺利润」。amz / CD / Mano 三个平台同一套规则。
   const SENSITIVE_ROWS = ["人工", "场地", "其他", "净利润"];
   const canSeeSensitive = role === "admin" || role === "cd_procurement";
-  // CD 走三段式科目表（订单贡献毛利 / 平台费用差额 / ...），amz + Mano 走原表 — KK 2026-11-30
+  // CD 走二段直减科目表（订单预计毛利 / 店铺运维费用 / ...），amz + Mano 走原表 — KK 2026-12-12
   const ROWS_ALL = isCD ? ROWS_CD : ROWS_AMZ;
   const ROWS = canSeeSensitive ? ROWS_ALL : ROWS_ALL.filter(r => !SENSITIVE_ROWS.includes(r.k));
   const [drafts, setDrafts] = useState({});
@@ -10166,17 +10170,13 @@ function StoreMonthly() {
     return r ? Number(r.amount || 0) : null;
   };
   const manNum = (store, item) => { const v = manVal(store, item); return v === null ? 0 : v; };
-  // —— CD 三段式（KK 2026-11-30 定版）——
-  //   ① 订单贡献毛利 = Σ gross_profit（¥，订单侧已扣到仓/佣金/FBC/服务费/环保/退款损失）
-  //   ② 平台费用差额 = (账单实扣 € − 订单侧已扣平台费 €) × 汇率
-  //   订单侧已扣平台费 = 佣金 + FBC + 服务费 + 环保费（这四项毛利里已经扣过了）
+  // —— CD 二段直减（KK 2026-12-12 定版：取消轧差）——
+  //   ① 订单预计毛利 = Σ gross_profit（¥）= 明细页「到手¥ − 到仓成本¥」，细分列不参与核算
+  //   ② 店铺运维费用 = 当月运维费用该店全部类目(€) × 汇率，整块直接扣
   const cdRowsOf = (store) => cdOrders.filter(r => (r.store || "梦想") === store);
   const cdGrossProfit = (store) => cdRowsOf(store).reduce((s, r) => s + Number(r.gross_profit || 0), 0);
-  const cdOrdFeeEur = (store) => cdRowsOf(store).reduce((s, r) =>
-    s + Number(r.commission_amt || 0) + Number(r.fbc_fee || 0) + Number(r.service_fee || 0) + Number(r.eco_tax || 0), 0);
   const cdBillEur = (store) => opsRows.filter(r => r.store === store).reduce((s, r) => s + Number(r.amount || 0), 0);
-  const cdDiffEur = (store) => cdBillEur(store) - cdOrdFeeEur(store);
-  const cdDiff = (store) => cdDiffEur(store) * rate;
+  const cdOpsFee = (store) => cdBillEur(store) * rate;
   const cdHasOrders = (store) => cdRowsOf(store).length > 0;
   // 账单 8 类明细（参考块用，不参与计算）
   const cdBillCats = (store) => {
@@ -10193,7 +10193,7 @@ function StoreMonthly() {
     return [...OPS_CATS_CD.filter(c => set.has(c)), ...[...set].filter(c => !OPS_CATS_CD.includes(c))];
   })();
   const shopProfit = (store) => (isCD
-    ? cdGrossProfit(store) - cdDiff(store) - storeOtherTotal(store)
+    ? cdGrossProfit(store) - cdOpsFee(store) - storeOtherTotal(store)
     : manNum(store, "收入") - opsCost(store) - storeOtherTotal(store));
   // 办公室费用是公司级 → 只在 amz 平台扣一次；CD / Mano 的净利润 = 店铺利润 − 人工 − 场地（KK 2026-11-30）
   const netOf = (store) => {
@@ -10283,7 +10283,7 @@ function StoreMonthly() {
           </div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
             {isCD ? (
-              <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>三段式</b>：订单贡献毛利 − 平台费用差额 − 店铺其他费用 = 店铺利润{canSeeSensitive ? "；净利润 = 店铺利润 − 人工 − 场地" : ""} · {month.slice(0, 7)} 订单 {cdOrders.length} 单</>
+              <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>二段直减</b>：订单预计毛利 − 店铺运维费用 − 店铺其他费用 = 店铺利润{canSeeSensitive ? "；净利润 = 店铺利润 − 人工 − 场地" : ""} · {month.slice(0, 7)} 订单 {cdOrders.length} 单</>
             ) : (
               <>每月独立一张 · 单位：人民币 ¥ · 店铺利润 = 收入−各项成本−店铺其他费用{canSeeSensitive ? ` · 净利润 = 店铺利润−人工−场地−办公室费用明细 · ${month.slice(0, 7)} 办公室费用明细汇总 ¥${officeTotal.toFixed(2)} ${officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}` : ""}</>
             )}
@@ -10358,8 +10358,8 @@ function StoreMonthly() {
                     {row.lockAdmin && <span style={{ marginLeft: 6, fontSize: 10, color: C.sub, border: `1px solid ${C.line}`, borderRadius: 4, padding: "1px 5px" }} title="仅 admin(KK) 可修改, 其他角色只读">仅 admin 可改</span>}
                     {isCalc && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="收入 − 各项成本 − 店铺其他费用">自动计算</span>}
                     {row.type === "storeother" && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="由「店铺其他费用」Tab 当月按店合计自动填入, 这里只读, 改去明细页维护">自动·明细页</span>}
-                    {row.type === "gp" && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="订单侧贡献毛利：Σ gross_profit，已扣到仓成本/佣金/FBC/服务费/环保费/退款损失；不是「收入」">自动·订单记录</span>}
-                    {row.type === "cddiff" && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="账单实扣（真金白银）− 订单侧已扣（标准价目表估算），差额补扣或回加，保证平台费用只扣一次">自动·账单核对</span>}
+                    {row.type === "gp" && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="订单明细页「到手¥ − 到仓成本¥」的合计；佣金/FBC/环保等细分列只展示，不参与核算">自动·订单记录</span>}
+                    {row.type === "cdops" && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="当月「运维费用」该店全部类目合计(€) × 汇率，整块直接扣">自动·运维费用</span>}
                     {isNet && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title={`${SHARE_GROUP.join("/")} 三家合计: 店铺利润合计 − 共享人工 − 共享场地 − 当月办公室费用明细合计; 其余店铺各自 = 店铺利润 − 人工 − 场地 − 办公室费用明细`}>自动计算</span>}
                     {shareOn && isShared && row.k !== "其他" && <span style={{ marginLeft: 6, fontSize: 10, color: "#5b4bbf", border: "1px solid #534AB7", background: "rgba(127,119,221,.18)", borderRadius: 4, padding: "1px 5px" }}>三家共享·只扣一次</span>}
                     {shareOn && row.k === "其他" && <span style={{ marginLeft: 6, fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 5px" }} title="由「办公室费用明细」Tab 自动汇总, 不可手填">自动·明细页</span>}
@@ -10437,29 +10437,29 @@ function StoreMonthly() {
                       const v = opsCost(st);
                       return <div key={st} style={{ ...td, padding: "12px 10px", color: v ? C.ink : C.faint, fontWeight: v ? 600 : 400 }}>{v ? v.toFixed(2) : "—"}</div>;
                     }
-                    // ① CD 订单贡献毛利（订单侧自动，只读）— KK 2026-11-30
+                    // ① CD 订单预计毛利 = 明细页「到手¥ − 到仓成本¥」合计（订单侧自动，只读）— KK 2026-12-12
                     if (row.type === "gp") {
                       const ok = cdHasOrders(st);
                       const v = cdGrossProfit(st);
                       const n = cdRowsOf(st).length;
                       return (
                         <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 700, color: !ok ? C.faint : (v >= 0 ? C.ink : "#b8433a") }}
-                          title="= 订单记录当月 gross_profit 合计（已扣到仓成本 / 平台佣金 / FBC 履约费 / 平台服务费 / 环保费 / 退款损失），人民币口径">
+                          title="= 订单明细页「到手¥ − 到仓成本¥」逐单合计；佣金/FBC/环保等细分列只展示，核算不再逐项参与">
                           {ok ? v.toFixed(2) : "—"}
-                          {ok && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>{n} 单 · 订单侧</div>}
+                          {ok && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>{n} 单 · 到手−到仓</div>}
                         </div>
                       );
                     }
-                    // ② CD 平台费用差额（账单实扣 − 订单侧已扣）× 汇率 — KK 2026-11-30
-                    if (row.type === "cddiff") {
-                      const bill = cdBillEur(st), ord = cdOrdFeeEur(st);
-                      const has = bill !== 0 || ord !== 0;
-                      const v = -cdDiff(st);              // 负 = 平台比估算多扣, 从利润里减
+                    // ② CD 店铺运维费用 = 当月运维费用全部类目 × 汇率，整块直接扣 — KK 2026-12-12
+                    if (row.type === "cdops") {
+                      const bill = cdBillEur(st);
+                      const has = bill !== 0;
+                      const v = -cdOpsFee(st);            // 负数 = 从利润里减
                       return (
-                        <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 600, color: !has ? C.faint : (v >= 0 ? C.brand : "#b8433a") }}
-                          title={`账单实扣 €${bill.toFixed(2)} − 订单侧已扣 €${ord.toFixed(2)} = €${(bill - ord).toFixed(2)}，×汇率 ${rate}；正数=平台少扣(回加)，负数=平台多扣(补扣)`}>
-                          {has ? (v >= 0 ? "+" : "") + v.toFixed(2) : "—"}
-                          {has && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>账单 €{bill.toFixed(2)} − 订单 €{ord.toFixed(2)}</div>}
+                        <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 600, color: !has ? C.faint : "#b8433a" }}
+                          title={`当月运维费用全部类目合计 €${bill.toFixed(2)} × 汇率 ${rate} = ¥${cdOpsFee(st).toFixed(2)}；整块直接扣，不再做轧差`}>
+                          {has ? v.toFixed(2) : "—"}
+                          {has && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>账单 €{bill.toFixed(2)} × {rate}</div>}
                         </div>
                       );
                     }
@@ -10518,18 +10518,16 @@ function StoreMonthly() {
         <div style={{ marginTop: 12, background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "14px 16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
             <span style={{ fontSize: 13, fontWeight: 700 }}>CD 账单实扣明细</span>
-            <span style={{ fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 6px" }}>参考 · 不参与上方计算</span>
+            <span style={{ fontSize: 10, color: C.brand, border: `1px solid ${C.brand}`, borderRadius: 4, padding: "1px 6px" }}>整块参与上方扣除</span>
           </div>
           <div style={{ fontSize: 11.5, color: C.sub, lineHeight: 1.7, marginBottom: 10 }}>
-            来源：「店铺运维费用」CD 8 类归集（欧元）。上方只有<b style={{ color: C.ink }}>「平台费用差额」</b>一行进了计算（= 下表合计 − 订单侧已扣），明细本身<b style={{ color: C.ink }}>不重复计入</b>。
+            来源：「店铺运维费用」CD 8 类归集（欧元）。新口径下（KK 2026-12-12）整块合计 × 汇率直接进上方「店铺运维费用」一行，不再拆订单级、不再轧差。
           </div>
-          {/* 护栏（KK 2026-11-30）：差额为负 = 账单比订单侧已扣还少 → 账单没结完，本月利润虚高 */}
-          {STORES.length > 0 && cdHasOrders(STORES[0]) && cdDiffEur(STORES[0]) < 0 && (
+          {/* 护栏（KK 2026-12-12）：账单为 0 / 明显偏小 → 本月没导账单，运维费用会被漏扣、利润虚高 */}
+          {STORES.length > 0 && cdHasOrders(STORES[0]) && cdBillEur(STORES[0]) === 0 && (
             <div style={{ marginBottom: 10, padding: "8px 11px", borderRadius: 7, fontSize: 11.5, lineHeight: 1.7,
               background: "rgba(224,165,79,.10)", border: "1px solid rgba(224,165,79,.45)", color: C.ink }}>
-              ⚠ <b>本月账单没结完</b>：账单 €{cdBillEur(STORES[0]).toFixed(2)} 比订单侧已扣 €{cdOrdFeeEur(STORES[0]).toFixed(2)} 还少
-              €{Math.abs(cdDiffEur(STORES[0])).toFixed(2)}。差额为负会被「回加」利润，<b>本月利润虚高约 ¥{Math.round(Math.abs(cdDiffEur(STORES[0])) * rate).toLocaleString()}</b>，
-              等 CD 结算单出全再导一次，这个月的数才算数。
+              ⚠ <b>本月没导 CD 账单</b>：运维费用为 €0，整块没扣 → <b>本月利润会虚高</b>。等 CD 结算单出全后去「运维费用」Tab 按 CD 平台录入/导入，这个月的数才算数。
             </div>
           )}
           <div style={{ overflow: "auto" }}>
@@ -10557,11 +10555,9 @@ function StoreMonthly() {
                   })}
                 </React.Fragment>
               ))}
-              {/* 合计 / 订单侧已扣 / 差额 */}
+              {/* 合计（整块直接扣）— KK 2026-12-12 取消轧差，不再列订单侧已扣/差额 */}
               {[
-                { lb: "账单合计", f: (s) => cdBillEur(s), bold: true, color: C.ink },
-                { lb: "订单侧已扣（佣金+FBC+服务费+环保）", f: (s) => cdOrdFeeEur(s), color: C.sub },
-                { lb: "差额（账单 − 订单）", f: (s) => cdDiffEur(s), color: C.brand, bold: true },
+                { lb: "账单合计（整块扣）", f: (s) => cdBillEur(s), bold: true, color: C.ink },
               ].map((r, ri) => (
                 <React.Fragment key={r.lb}>
                   <div style={{ padding: "8px 10px", fontSize: 11.5, fontWeight: r.bold ? 700 : 400, color: r.color, borderTop: `1px solid ${C.line}`, background: C.panel2 || "#1e262e" }}>{r.lb}</div>
@@ -10624,10 +10620,10 @@ function StoreMonthly() {
         · <b>平台</b> amz / CD / Mano 三个切换，一次只看一个平台的店。ManoMano 的店也叫「飞鸟」，和亚马逊飞鸟<b>分开各算各的</b>，不混在一列；CD 的店是「梦想」<br />
         {isCD ? (
           <>
-            · <b>订单贡献毛利</b> = 订单记录当月 gross_profit 合计（已扣到仓成本 / 佣金 / FBC 履约费 / 平台服务费 / 环保费 / 退款损失）—— 它是<b>毛利不是收入</b>，所以下面不再重复扣佣金和履约费<br />
-            · <b>平台费用差额</b> = （账单实扣合计 − 订单侧已扣「佣金+FBC+服务费+环保」）× 汇率；负数 = 平台比估算多扣（补扣），正数 = 少扣（回加）—— 这一行保证平台费用<b>只扣一次</b>且能对上结算单<br />
-            · <b>店铺利润</b> = 订单贡献毛利 − 平台费用差额 − 店铺其他费用<br />
-            · 账单 8 类明细只在下方的「账单实扣明细」里看，<b>不参与计算</b>；某月没导账单 → 差额为 0，利润会被高估<br />
+            · <b>订单预计毛利</b> = 订单明细页「到手¥ − 到仓成本¥」逐单合计；佣金/FBC/环保等细分列<b>只做展示、不参与核算</b>（KK 2026-12-12 定版）<br />
+            · <b>店铺运维费用</b> = 当月「运维费用」该店全部类目合计(€) × 汇率，<b>整块直接扣</b>，不再做「账单 − 订单已扣」轧差<br />
+            · <b>店铺利润</b> = 订单预计毛利 − 店铺运维费用 − 店铺其他费用<br />
+            · 账单 8 类明细在下方「账单实扣明细」里核对；某月没导账单 → 运维费用为 0，利润会被高估<br />
           </>
         ) : (
           <>
