@@ -5735,21 +5735,30 @@ function OrderRecords() {
   const manoComm = (r) => nullNum(r.commission_amt)
     ? Number((Number(r.revenue_ht || 0) * MANO_COMM_RATE).toFixed(2))
     : Number(r.commission_amt);
-  // Mano 的 net_revenue 是平台回传的税后收入、还没扣佣金 → 扣掉预估佣金才是真「到手」
+  // Mano 净到手 = 去税收入 − 卖家券 − 佣金 − 环保金（平台扣费链全扣完才是真「到手」）
+  //   库里 net_revenue 若已按此口径写过就直接用；缺值一律现场算，不允许只扣佣金漏掉券/环保金
   const netEurOf = (r) => {
     if (!isMano(r)) return Number(r.net_revenue || 0);
+    if (!nullNum(r.net_revenue) && !nullNum(r.commission_amt)) return Number(r.net_revenue);
     const ht = Number(r.revenue_ht || 0);
-    return nullNum(r.commission_amt) ? Number((ht - manoComm(r)).toFixed(2)) : Number(r.net_revenue || 0);
+    const disc = Number(r.promo_amt || 0);      // 卖家券(不含税)
+    const eco = Number(r.eco_tax || 0);         // 环保金(不含税)
+    return Number((ht - disc - manoComm(r) - eco).toFixed(2));
   };
   const convOf = (r) => isMano(r)
     ? Number((netEurOf(r) * rowRate(r)).toFixed(2))
     : Number(r.converted || 0);
-  // 毛利 = 到手¥ − 到仓价¥ × 数量；库里为空（新同步的 Mano 单）时现场算，不让它显示 0
+  // 毛利 = 到手¥ − 到仓价¥ × 数量
+  //   Mano 一律现场按扣费链重算，不读库里的 gross_profit —— 库里历史行可能还是
+  //   「佣金 15%、没扣券/环保金」时代的旧值，读了会把早就该改的数再显示一遍 (KK 2026-12-11)
   const gpOf = (r) => {
     if (isAmz(r)) return amzGpOf(r);   // 亚马逊走新口径，取不到留空
+    if (isMano(r)) {
+      if (nullNum(r.landed_cost)) return null;   // 没到仓价就留空，别编 0
+      return Number((convOf(r) - Number(r.landed_cost) * Number(r.qty || 1)).toFixed(2));
+    }
     if (!nullNum(r.gross_profit)) return Number(r.gross_profit);
-    if (!isMano(r)) return null;
-    return Number((convOf(r) - Number(r.landed_cost || 0) * Number(r.qty || 1)).toFixed(2));
+    return null;
   };
   // 毛利率唯一口径：【含税】分母 = 客户实付 revenue_ttc（税局按交易额计税，含税才对得上账单）
   // 汇率用【该行自己的实际折算率】converted/net_revenue，不用 fx_rates 表 ——
@@ -5879,23 +5888,27 @@ function OrderRecords() {
   ];
   // 财务明细整组（VAT → 运费返点）：看着像一条账单链，逐列摆出来太占宽，
   // 收成一组默认隐藏，点顶部三角展开 — KK 2026-12-11
+  // 平台扣费链按平台各自的账期规则摆：左→右就是「客户付了多少 → 平台扣了哪些 → 最后到手」
+  const isManoView = view.some(r => (r.platform || "amazon") === "manomano");
   const OC_FEE_DETAIL = [
-    { k: "vat_amount", l: "VAT", w: 72, t: "eur", tip: "售价里含的 VAT — 亚马逊按站点税率拆出" },
-    { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
-    // 运费收入项：客户支付的运费+运费税（API ItemCharge.ShippingCharge/ShippingTax），回写后出真值 (KK 2026-12-11)
+    { k: "vat_amount", l: "VAT", w: 72, t: "eur", tip: "售价里含的 VAT — 亚马逊按站点税率拆出；ManoMano 法国 20%" },
+    { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 = 含税售价 ÷ (1+VAT率)，即客户付的钱里属于你的净销售额（券还没扣）" },
+    // 运费收入项：客户支付的运费+运费税（API ItemCharge.ShippingCharge/ShippingTax / Mano products[].shipping_price）
     ...(view.some(isAmz) ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — 取 ItemCharge.ShippingCharge；未回写前显示 —" }] : []),
+    ...(isManoView ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — Mano API products[].sum_shipping_price，通常包邮为 0" }] : []),
+    // Mano 的卖家券：API seller_discount(含税)，先冲减成交额、再作为佣金计费基数的扣减项
+    ...(isManoView ? [{ k: "promo_amt", l: "卖家券", w: 66, t: "eur", tip: "卖家自己出的券 — Mano API seller_discount ÷ 1.2（不含税）；先冲减成交额，佣金按券后金额计" }] : []),
     ...(view.some(isAmz) ? [{ k: "shipping_tax", l: "运费税", w: 62, t: "eur", tip: "运费对应税费 — 取 ItemCharge.ShippingTax；未回写前显示 —" }] : []),
     // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
-    // 销售佣金折扣、环保金亚马逊后台没有 → 不设列（KK 明确）
     // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
-    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano = 后台账单 COMMISSION_VAT_EXCL 真值（HT 的 20%，卖家券会先扣减基数）；亚马逊=商品价格的销售佣金" },
+    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "ManoMano = 计佣基数(去税收入 − 卖家券)×20%，与后台台账逐单核对一致；CD 取接口真值；亚马逊=商品价格的销售佣金" },
+    // 环保金(生态贡献金)：ManoMano 后台台账 ECO_CONTRIBUTION，按件收，法国电气类 €0.53/件
+    ...(isManoView ? [{ k: "eco_tax", l: "环保金", w: 60, t: "eur", tip: "生态贡献金 — ManoMano 台账 ECO_CONTRIBUTION_VAT_EXCL；API 不返回，按品类定额 €0.53/件" }] : []),
     ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
     // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
     ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
-    // 环保金(生态贡献金)：ManoMano 后台台账 ECO_CONTRIBUTION 真值，按件/品类收，每单几毛 (KK 2026-12-11)
-    ...(view.some(r => (r.platform || "amazon") === "manomano") ? [{ k: "eco_tax", l: "环保金", w: 60, t: "eur", tip: "生态贡献金/环保金 — 取 ManoMano 台账 ECO_CONTRIBUTION_VAT_EXCL（不含税）" }] : []),
   ];
   const OC = [
     // 列宽按「统计行合计值」定：合计最大 ¥134,454.79 / €31,974.62，窄了就会数字互相压到一起 (KK 2026-11-26)
@@ -5923,7 +5936,7 @@ function OrderRecords() {
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "return_fee", l: "退货处理费", w: 78, t: "eur", tip: "退货入仓时平台收取，月底账单回填；未退货为 —" }]
       : []),
-    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "亚马逊=售价−VAT−佣金−处理费−数字服务费（后台扣款链算出）；CD/Mano 取平台回传" },
+    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "ManoMano = 去税收入 − 卖家券 − 佣金 − 环保金（平台扣费链算到底）；亚马逊=售价−VAT−佣金−处理费−数字服务费；CD 取平台回传" },
     { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
     ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
