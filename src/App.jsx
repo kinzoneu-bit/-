@@ -148,6 +148,15 @@ const NODE_COLOR = { "正常在途": "#2f9e5e", "未回复·要催": "#b07414", 
 const TRACK_GAP_DAYS = 7;
 // 平台 → 账号(店铺) 口径：与订单记录页完全一致 — KK 2026-11-26
 const PLAT_ACCOUNTS = { amazon: OPS_FIXED_STORES, cdiscount: ["梦想"], manomano: ["飞鸟"] };
+// ===== 亚马逊订单新口径配置 — 订单记录改造说明 2026-12-11 KK 定 =====
+// 税率做成配置表，不写死在计算里：含税价 ÷ (1+税率) × 税率；平台已代扣取实际值、不反算。
+const AMZ_VAT = { FR: 0.20, BE: 0.20, DE: 0.19, IT: 0.22, ES: 0.21, NL: 0.21, IE: 0.23, SE: 0.25, GB: 0.20 };
+const AMZ_VAT_DEFAULT = 0.20;
+const AMZ_FEINIAO_VAT = 0.167;        // 飞鸟店自报税 16.7%，不适用站点标准税率
+const AMZ_DIGITAL_FEE_RATE = 0.03;    // 法国数字服务费 = 3% ×（佣金 + 处理费）
+// 汇率快照：优先读订单行 fx_snapshot；无则按币种回退。GBP 必须 GBP→CNY，严禁套欧元汇率。
+const AMZ_GBP_CNY = 9.6;              // 占位值，待 KK 定取值方式（固定/月均/ECB）
+const AMZ_EUR_CNY = 7.2;
 // 采购单不分平台（KK 2026-11-28）：一张采购单只记「买了什么、多少、给哪个店」，
 // 平台不落在采购单上，而是落在「发货批次」的每一行（一批货可以拆给亚马逊/CD/Mano 三个平台）。
 // 所以采购单的店铺下拉 = 全平台店铺并集，未分配批次的数量就是「在库」。
@@ -5650,6 +5659,7 @@ function OrderRecords() {
     : Number(r.converted || 0);
   // 毛利 = 到手¥ − 到仓价¥ × 数量；库里为空（新同步的 Mano 单）时现场算，不让它显示 0
   const gpOf = (r) => {
+    if (isAmz(r)) return amzGpOf(r);   // 亚马逊走新口径，取不到留空
     if (!nullNum(r.gross_profit)) return Number(r.gross_profit);
     if (!isMano(r)) return null;
     return Number((convOf(r) - Number(r.landed_cost || 0) * Number(r.qty || 1)).toFixed(2));
@@ -5660,10 +5670,59 @@ function OrderRecords() {
   //   两边不一致会让「毛利按7.2、营业额按7.7」，毛利率被凭空压低 6.5% — KK 2026-12-07
   // 全站所有页面/行/合计都必须调这一个函数，不再读写库里的 gross_margin 字段
   const gmOf = (r) => {
+    if (isAmz(r)) return amzGmOf(r);
     const g = gpOf(r);
     const net = Number(r.net_revenue || 0), conv = Number(r.converted || 0);
     const rate = (net > 0 && conv > 0) ? conv / net : rowRate(r);
     const base = Number(r.revenue_ttc || 0) * rate;
+    return (g === null || !(base > 0)) ? null : g / base;
+  };
+  // ===== 亚马逊新口径（订单记录改造说明 2026-12-11 KK 定）=====
+  // 只作用于 platform=amazon；老数据无 platform 字段也视为亚马逊，与上方 view 过滤一致。
+  // CD / Mano 继续走原 gpOf/gmOf，口径不动。
+  const isAmz = (r) => (r.platform || "amazon") === "amazon";
+  // 每行汇率快照：库里有 fx_snapshot 用真值；否则按币种回退（GBP 绝不套 EUR 汇率）
+  const amzRateOf = (r) => {
+    const snap = Number(r.fx_snapshot || 0);
+    if (snap > 0) return snap;
+    if (String(r.region || "").toUpperCase() === "GB") return AMZ_GBP_CNY;
+    return rowRate(r) || AMZ_EUR_CNY;
+  };
+  // VAT：平台已代扣且与反算差 ≤0.02 取实际代扣值；否则按站点税率反算；无售价留空
+  const amzVatOf = (r) => {
+    const ttc = Number(r.revenue_ttc || 0);
+    if (!(ttc > 0)) return null;
+    const reg = String(r.region || "").toUpperCase();
+    const rate = r.store === "飞鸟" ? AMZ_FEINIAO_VAT : (AMZ_VAT[reg] || AMZ_VAT_DEFAULT);
+    const back = Number((ttc / (1 + rate) * rate).toFixed(2));
+    const actual = nullNum(r.vat_amount) ? null : Number(r.vat_amount);
+    return (actual !== null && Math.abs(actual - back) <= 0.02) ? actual : back;
+  };
+  // 数字服务费：法国 3% ×（佣金 + 处理费）；任一输入为空则该行为空，不填 0
+  const amzDigitalFeeOf = (r) => {
+    if (String(r.region || "").toUpperCase() !== "FR") return null;
+    if (nullNum(r.commission_amt) || nullNum(r.service_fee)) return null;
+    return Number(((Number(r.commission_amt) + Number(r.service_fee)) * AMZ_DIGITAL_FEE_RATE).toFixed(2));
+  };
+  // 到手¥ = 到手 × 汇率快照（不是含税售价 × 7.2）；到手为空则留空
+  const amzConvOf = (r) => nullNum(r.net_revenue) ? null
+    : Number((Number(r.net_revenue) * amzRateOf(r)).toFixed(2));
+  // 毛利¥ = (到手 − 退款) × 汇率 − 到仓价¥（单件到仓 × 数量）
+  // 口径：到手/退款是欧元（交易一览），乘汇率变人民币；
+  //   landed_cost 库里已是【人民币单件到仓】（QL-Tianwang 115.91¥ = 16.10€×7.2），
+  //   故不再乘汇率——文档「到仓价¥=单件到仓€×7.2」结果就是本列，重复乘会放大 7 倍。
+  // 到手或到仓为空 → 整行为空（不填 0）；退款无记录视为 0（无退款≠取不到）
+  const amzGpOf = (r) => {
+    if (nullNum(r.net_revenue) || nullNum(r.landed_cost)) return null;
+    const refund = nullNum(r.refund_amt) ? 0 : Number(r.refund_amt);
+    const rate = amzRateOf(r);
+    return Number(((Number(r.net_revenue) - refund) * rate
+      - Number(r.landed_cost) * Number(r.qty || 1)).toFixed(2));
+  };
+  // 毛利率分母固定「含税售价 × 汇率快照」，不跟到手¥走
+  const amzGmOf = (r) => {
+    const g = amzGpOf(r);
+    const base = Number(r.revenue_ttc || 0) * amzRateOf(r);
     return (g === null || !(base > 0)) ? null : g / base;
   };
   // 列宽总预算约 1420px — 财务口径的合计值最长 11 个字符(¥134,454.79)，按合计值定宽才不会挤成一团
@@ -5685,8 +5744,11 @@ function OrderRecords() {
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     { k: "vat_amount", l: "VAT", w: 72, t: "eur" },
     { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
+    // 促销/券、数字服务费：仅亚马逊板块显示 — 订单记录改造说明 2026-12-11
+    ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销/券", w: 68, t: "eur", tip: "促销返点总额 — 售价与到手差额主要在此，待交易一览补齐" }] : []),
     { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 接口无佣金，按合同费率 15%（HT 基数）暂估，账单回传后覆盖" },
     { k: "service_fee", l: "处理费", w: 64, t: "eur" },
+    ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3% ×（佣金+处理费）；其他站点不适用" }] : []),
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
@@ -5696,8 +5758,9 @@ function OrderRecords() {
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "return_fee", l: "退货处理费", w: 78, t: "eur", tip: "退货入仓时平台收取，月底账单回填；未退货为 —" }]
       : []),
-    { k: "net_revenue", l: "到手", w: 78, t: "eur" },
-    { k: "converted", l: "到手¥", w: 84, t: "money" },
+    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "交易一览「总计」— 不由明细拼算；当前未补齐显示 —" },
+    { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
+    ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
     { k: "gross_profit", l: "毛利¥", w: 80, t: "money", hl: true },
     { k: "gross_margin", l: "毛利率", w: 58, t: "pct" },
@@ -5790,10 +5853,20 @@ function OrderRecords() {
     if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
     if (isMano(r) && c.k === "converted") return money(convOf(r));
     if (isMano(r) && c.k === "gross_profit") { const g = gpOf(r); return g === null ? "—" : money(g); }
-    // 毛利率：统一走 gmOf（含税分母），Mano / CD / Amazon 同一套算法
+    // 毛利率：CD / Mano 走 gmOf（含税分母）；亚马逊走 amzGmOf（分母固定售价×汇率快照）
     if (c.k === "gross_margin") {
       const m = gmOf(r);
       return m === null ? "—" : (m * 100).toFixed(2) + "%";
+    }
+    // ===== 亚马逊新口径单元格（其余平台不受影响）=====
+    if (isAmz(r)) {
+      if (c.k === "gross_profit") { const g = amzGpOf(r); return g === null ? "—" : money(g); }
+      if (c.k === "converted")    { const v = amzConvOf(r); return v === null ? "—" : money(v); }
+      if (c.k === "vat_amount")   { const v = amzVatOf(r); return v === null ? "—" : eur(v); }
+      if (c.k === "digital_fee")  { const v = amzDigitalFeeOf(r); return v === null ? "—" : eur(v); }
+      // 促销/券、汇率快照取不到留空 — 数据补齐后自动显示
+      if (c.k === "promo_amt")       return nullNum(r.promo_amt) ? "—" : eur(r.promo_amt);
+      if (c.k === "fx_snapshot")     return Number(r.fx_snapshot || 0) > 0 ? Number(r.fx_snapshot).toFixed(4) : "—";
     }
     const v = r[c.k];
     if (c.t === "money") return money(v);
@@ -5807,7 +5880,7 @@ function OrderRecords() {
   // 毛利率 = 毛利总额 ÷ 营业额总额，一次相除。不做逐行平均、不做分层加权（KK 2026-11-26 定）
   // Mano 行走 gpOf/convOf（佣金预估），CD 行走库值，两者在这里合流 — KK 2026-12-03
   const gpSum = view.reduce((s, r) => s + Number(gpOf(r) || 0), 0);
-  const convSum = view.reduce((s, r) => (isRefund(r) ? s : s + convOf(r)), 0);
+  const convSum = view.reduce((s, r) => (isRefund(r) ? s : s + (isAmz(r) ? Number(amzConvOf(r) || 0) : convOf(r))), 0);
   const netEurSum = view.reduce((s, r) => (isRefund(r) ? s : s + netEurOf(r)), 0);
   // 汇率反推：只取「非退款 + net_revenue 与 converted 都有值」的行成对计算
   // （旧写法把亚马逊的 converted 算进分子，但亚马逊没有 net_revenue，导致汇率被拉高、营业额虚增）— KK 2026-12-07
@@ -5817,8 +5890,10 @@ function OrderRecords() {
     : 7.2;
   // 营业额只算正常销售单：退款单售价已全额退回，放进分母会把毛利率压低 (KK 2026-11-26)
   // 逐行乘该行自己的实际汇率，保证「合计 = 各行之和」（用平均汇率相乘时，合计与行永远对不上）— KK 2026-12-07
-  const rowFx = (r) => (Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0)
-    ? Number(r.converted) / Number(r.net_revenue) : fxAvg;
+  const rowFx = (r) => isAmz(r) ? amzRateOf(r)
+    : (Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0)
+      ? Number(r.converted) / Number(r.net_revenue) : fxAvg;
+  // 亚马逊分母固定「售价 × 该行汇率快照」，CD/Mano 沿用逐行实际汇率
   const ttcCny = view.reduce((s, r) => isRefund(r) ? s : s + Number(r.revenue_ttc || 0) * rowFx(r), 0);
   const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
   // 到仓价合计 = 单价 × 数量，只算没退款的行（退款行的货值已体现在退款损失里，重复加会虚增成本）
@@ -5887,13 +5962,13 @@ function OrderRecords() {
               </button>
             );
           })()}
-          <span title="客户实际支付总额（含 VAT），按各单汇率折人民币" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
+          <span title="客户实付含税售价 × 各行汇率快照之和；亚马逊分母固定为售价口径" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             营业额 {money(ttcCny)}
           </span>
-          <span title="营业额 − 平台各费 − 到仓价 − 退款损失" style={{ fontSize: 12, color: C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
+          <span title="亚马逊：(到手−退款)×汇率 − 到仓价×数量×汇率（取不到留空）；CD/Mano：沿用原口径" style={{ fontSize: 12, color: C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             毛利 {money(gpSum)}
           </span>
-          <span title="毛利率 = 毛利总额 ÷ 营业额总额" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
+          <span title="毛利率 = 毛利总额 ÷ 营业额总额（一次相除，不逐行平均）" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             毛利率 {gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}
           </span>
           {rows.some(r => r.pnl_exclude) && (
