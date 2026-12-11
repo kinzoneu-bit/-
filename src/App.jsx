@@ -5757,13 +5757,25 @@ function OrderRecords() {
   //   这样即使「交易一览」未回写，只要售价/VAT/佣金在库（当前都有），毛利就能算出来。
   // 退款是欧元（交易一览），乘汇率变人民币；landed_cost 库里已是【人民币单件到仓】，不再乘汇率。
   // 到手或到仓为空 → 整行为空（不填 0）；退款无记录视为 0（无退款≠取不到）
+  // 退款件的货值承担（KK 2026-12-11）：
+  //   可售   → 货退回可再卖，货值冲回 → 只按「未退的件数」算成本
+  //   不可售 → 全损，整单成本照扣（卖出没退的 + 退回来废掉的）
+  //   待核   → 保守先按整单成本扣，运营核完自动改
+  // refund_qty = 退款件数（财务退款事件回写），没有则按整单件数
+  const amzCostQtyOf = (r) => {
+    const qty = Number(r.qty || 1);
+    const isRef = String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
+    if (!isRef || r.refund_saleable !== true) return qty;
+    const rq = nullNum(r.refund_qty) ? qty : Number(r.refund_qty);
+    return Math.max(qty - rq, 0);
+  };
   const amzGpOf = (r) => {
     const net = amzNetEurOf(r);
     if (net === null || nullNum(r.landed_cost)) return null;
     const refund = nullNum(r.refund_amt) ? 0 : Number(r.refund_amt);
     const rate = amzRateOf(r);
     return Number(((net - refund) * rate
-      - Number(r.landed_cost) * Number(r.qty || 1)).toFixed(2));
+      - Number(r.landed_cost) * amzCostQtyOf(r)).toFixed(2));
   };
   // 毛利率分母固定「含税售价 × 汇率快照」，不跟到手¥走
   const amzGmOf = (r) => {
@@ -5868,16 +5880,45 @@ function OrderRecords() {
   // 未出仓的退款：货还在仓，压根不存在「是否可售」要核实 → 按默认口径(只计费用)，不进待核队列 (KK 2026-11-26)
   const refShipped = (r) => r.refund_shipped === true;
   const refPending = (r) => isRefund(r) && refShipped(r) && (r.refund_saleable === null || r.refund_saleable === undefined);
-  // 退款原因（平台 cancellationDetails.reason）与货是否已出库
+  // 退款原因（CD 取 cancellationDetails.reason；亚马逊取 FBA 退货报告的 reason 码）
   const REFUND_REASON = {
     "refund-from-seller": "卖家主动退款",
     "customer-cancellation": "客户取消",
     "payment-failed": "支付失败",
     "shipping-refused": "客户拒收",
+    // 亚马逊 FBA 客户退货报告 reason 码（KK 2026-12-11）
+    "amz-refund": "亚马逊退款",
+    "amz-return": "亚马逊退货",
+    DEFECTIVE: "商品瑕疵",
+    ORDERED_WRONG_ITEM: "买错型号",
+    UNWANTED_ITEM: "客户不需要了",
+    QUALITY_UNACCEPTABLE: "质量不满意",
+    NO_REASON_GIVEN: "未填原因",
+    NOT_AS_DESCRIBED: "与描述不符",
+    NOT_COMPATIBLE: "不兼容",
+    UNDELIVERABLE_UNKNOWN: "无法投递",
+    MISSING_PARTS: "缺件",
+    SWITCHEROO: "换货",
   };
   const refundTitle = (r) => {
     if (!isRefund(r)) return "";
     const rs = REFUND_REASON[r.refund_reason] || r.refund_reason || "退款";
+    const head = [rs];
+    if (!nullNum(r.refund_amt)) head.push("退款 " + eur(r.refund_amt));
+    if (!nullNum(r.refund_qty)) head.push("退 " + r.refund_qty + " 件");
+    if (r.refund_date) head.push("入账 " + r.refund_date);
+    // 亚马逊：钱走财务退款事件、可售性走 FBA 退货报告的 detailed-disposition（自动初判，可人工改）
+    if (isAmz(r)) {
+      const rq = nullNum(r.refund_qty) ? Number(r.qty || 1) : Number(r.refund_qty);
+      const rule = !refShipped(r)
+        ? `只退款未退货：货没退回，按 ${rq} 件全损计（退款 + 到仓价）`
+        : r.refund_saleable === true
+          ? `可售：货退回可再售，只损退款差额，货值冲回（${rq} 件不计成本）`
+          : r.refund_saleable === false
+            ? `不可售：按 ${rq} 件计货值损失（到仓价×${rq}）+ 未退的 FBA配送费`
+            : `待核实：货已出仓、可售性未定，暂按 ${rq} 件计损`;
+      return `${head.join(" · ")} · ${rule}`;
+    }
     const rule = (isRefused(r) || !refShipped(r)) ? (isRefused(r) ? "拒收口径：只损运费（处理费+FBC配送费），货值不计损" : "未出仓口径：只损费用，货值不计损")
       : (r.refund_saleable === true ? "已核实可售，货值损失已冲回"
         : "卖家退款口径：暂计全损（到仓价×件数 + 处理费 + FBC配送费）");
@@ -5895,6 +5936,8 @@ function OrderRecords() {
     // 是否可售：运营在「退款核实」人工标记；未退款不显示
     if (c.k === "refund_saleable") {
       if (!isRefund(r)) return "—";
+      // 只退款、货没退回（FBA 退货报告里没有这条）→ 不存在可售问题，按全损计 (KK 2026-12-11)
+      if (isAmz(r) && !refShipped(r)) return "未退货";
       if (r.refund_saleable === true) return "可售";
       if (r.refund_saleable === false) return "不可售";
       return "待核实";
