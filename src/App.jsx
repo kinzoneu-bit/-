@@ -6194,7 +6194,9 @@ function OrderRecords() {
 
       {/* 退款可售核实浮层 (KK 2026-11-25)：可售 → 货值损失冲回；不可售 → 全额计损 */}
       {showRefAudit && (() => {
-        const list = view.filter(isRefund);
+        // 亚马逊「只退款未退货」的行不存在可售性问题（货压根没回来），不进这张表，
+        // 否则误标「可售」会凭空把货值冲回去 (KK 2026-12-11)
+        const list = view.filter(r => isRefund(r) && (!isAmz(r) || refShipped(r)));
         // 汇率取订单所属月份的 fx_rates，取不到才退回 7.2（KK 2026-11-30）
         const rateOf = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
         const calcLoss = (r, saleable) => {
