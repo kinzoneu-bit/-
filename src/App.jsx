@@ -153,7 +153,7 @@ const PLAT_ACCOUNTS = { amazon: OPS_FIXED_STORES, cdiscount: ["梦想"], manoman
 const AMZ_VAT = { FR: 0.20, BE: 0.20, DE: 0.19, IT: 0.22, ES: 0.21, NL: 0.21, IE: 0.23, SE: 0.25, GB: 0.20 };
 const AMZ_VAT_DEFAULT = 0.20;
 const AMZ_FEINIAO_VAT = 0.167;        // 飞鸟店自报税 16.7%，不适用站点标准税率
-const AMZ_DIGITAL_FEE_RATE = 0.03;    // 法国数字服务费 = 3% ×（佣金 + 处理费）
+const AMZ_DIGITAL_FEE_RATE = 0.03;    // 法国数字服务费 = 3% × 佣金（GAFA 数字服务税基数；真实值取 API DigitalServicesFee）
 // 汇率快照：优先读订单行 fx_snapshot；无则按币种回退。GBP 必须 GBP→CNY，严禁套欧元汇率。
 const AMZ_GBP_CNY = 9.6;              // 占位值，待 KK 定取值方式（固定/月均/ECB）
 const AMZ_EUR_CNY = 7.2;
@@ -5698,25 +5698,45 @@ function OrderRecords() {
     const actual = nullNum(r.vat_amount) ? null : Number(r.vat_amount);
     return (actual !== null && Math.abs(actual - back) <= 0.02) ? actual : back;
   };
-  // 数字服务费：法国 3% ×（佣金 + 处理费）；任一输入为空则该行为空，不填 0
+  // 数字服务费：优先用库里真值 digital_fee（API ItemFee.DigitalServicesFee）；无真值时法国按 3%×佣金估算
+  // 截图示例 −0.15 对佣金 4.35 ≈ 3.4%，用佣金做基数比「佣金+处理费」更接近；真值回写后自动覆盖
   const amzDigitalFeeOf = (r) => {
+    if (!nullNum(r.digital_fee)) return Number(r.digital_fee);
     if (String(r.region || "").toUpperCase() !== "FR") return null;
-    if (nullNum(r.commission_amt) || nullNum(r.service_fee)) return null;
-    return Number(((Number(r.commission_amt) + Number(r.service_fee)) * AMZ_DIGITAL_FEE_RATE).toFixed(2));
+    if (nullNum(r.commission_amt)) return null;
+    return Number((Number(r.commission_amt) * AMZ_DIGITAL_FEE_RATE).toFixed(2));
   };
-  // 到手¥ = 到手 × 汇率快照（不是含税售价 × 7.2）；到手为空则留空
-  const amzConvOf = (r) => nullNum(r.net_revenue) ? null
-    : Number((Number(r.net_revenue) * amzRateOf(r)).toFixed(2));
-  // 毛利¥ = (到手 − 退款) × 汇率 − 到仓价¥（单件到仓 × 数量）
-  // 口径：到手/退款是欧元（交易一览），乘汇率变人民币；
-  //   landed_cost 库里已是【人民币单件到仓】（QL-Tianwang 115.91¥ = 16.10€×7.2），
-  //   故不再乘汇率——文档「到仓价¥=单件到仓€×7.2」结果就是本列，重复乘会放大 7 倍。
+  // 到手（欧元）= 含税售价 − 商城预扣VAT − 佣金 − FBA处理费 − 数字服务费
+  // 与亚马逊后台「交易详情」扣款链完全一致（KK 2026-12-11 确认）。
+  // 销售佣金折扣 / 环保金：亚马逊无此两项，不计入（KK 明确）。
+  // 库里 service_fee / digital_fee 当前全空 → 按 0 计（视为暂无此项），到手会略偏高；
+  // 但 售价 / VAT / 佣金 必须齐，否则留空不硬算。数据回写后本行自动精确。
+  const amzNetEurOf = (r) => {
+    const ttc = nullNum(r.revenue_ttc) ? null : Number(r.revenue_ttc);
+    const vat = amzVatOf(r);
+    const comm = nullNum(r.commission_amt) ? null : Number(r.commission_amt);
+    if (ttc === null || vat === null || comm === null) return null;
+    const fee = nullNum(r.service_fee) ? 0 : Math.abs(Number(r.service_fee));
+    const digi = amzDigitalFeeOf(r);
+    const digiAbs = digi === null ? 0 : Math.abs(digi);
+    return Number((ttc - Math.abs(vat) - Math.abs(comm) - fee - digiAbs).toFixed(2));
+  };
+  // 到手¥ = 到手(€) × 汇率快照（不是含税售价 × 7.2）；到手为空则留空
+  const amzConvOf = (r) => {
+    const net = amzNetEurOf(r);
+    return net === null ? null : Number((net * amzRateOf(r)).toFixed(2));
+  };
+  // 毛利¥ = (到手€ − 退款€) × 汇率 − 到仓价¥（单件到仓 × 数量）
+  // 到手改用 amzNetEurOf（后台扣款链算出），不再依赖库里全空的 net_revenue 字段 ——
+  //   这样即使「交易一览」未回写，只要售价/VAT/佣金在库（当前都有），毛利就能算出来。
+  // 退款是欧元（交易一览），乘汇率变人民币；landed_cost 库里已是【人民币单件到仓】，不再乘汇率。
   // 到手或到仓为空 → 整行为空（不填 0）；退款无记录视为 0（无退款≠取不到）
   const amzGpOf = (r) => {
-    if (nullNum(r.net_revenue) || nullNum(r.landed_cost)) return null;
+    const net = amzNetEurOf(r);
+    if (net === null || nullNum(r.landed_cost)) return null;
     const refund = nullNum(r.refund_amt) ? 0 : Number(r.refund_amt);
     const rate = amzRateOf(r);
-    return Number(((Number(r.net_revenue) - refund) * rate
+    return Number(((net - refund) * rate
       - Number(r.landed_cost) * Number(r.qty || 1)).toFixed(2));
   };
   // 毛利率分母固定「含税售价 × 汇率快照」，不跟到手¥走
@@ -5744,21 +5764,20 @@ function OrderRecords() {
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     { k: "vat_amount", l: "VAT", w: 72, t: "eur" },
     { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
-    // 促销/券、数字服务费：仅亚马逊板块显示 — 订单记录改造说明 2026-12-11
-    ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销/券", w: 68, t: "eur", tip: "促销返点总额 — 售价与到手差额主要在此，待交易一览补齐" }] : []),
-    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 接口无佣金，按合同费率 15%（HT 基数）暂估，账单回传后覆盖" },
-    { k: "service_fee", l: "处理费", w: 64, t: "eur" },
-    ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3% ×（佣金+处理费）；其他站点不适用" }] : []),
+    // 佣金 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
+    // 销售佣金折扣、环保金、处理费(service_fee)亚马逊后台没有/库里全空 → 不设列（KK 明确）
+    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 按合同 15%（HT 基数）暂估；亚马逊=商品价格的销售佣金" },
+    ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
       : []),
-    { k: "eco_tax", l: "环保金", w: 56, t: "eur" },
+    // 环保金 eco_tax 库里全空 → 整表不设列 (KK 2026-12-11)
     // 退货处理费：客户退货入仓时才发生，月底账单回填 — KK 2026-12-02
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "return_fee", l: "退货处理费", w: 78, t: "eur", tip: "退货入仓时平台收取，月底账单回填；未退货为 —" }]
       : []),
-    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "交易一览「总计」— 不由明细拼算；当前未补齐显示 —" },
+    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "亚马逊=售价−VAT−佣金−处理费−数字服务费（后台扣款链算出）；CD/Mano 取平台回传" },
     { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
     ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
@@ -5771,7 +5790,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "service_fee", "fbc_fee", "eco_tax", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -5861,11 +5880,11 @@ function OrderRecords() {
     // ===== 亚马逊新口径单元格（其余平台不受影响）=====
     if (isAmz(r)) {
       if (c.k === "gross_profit") { const g = amzGpOf(r); return g === null ? "—" : money(g); }
+      if (c.k === "net_revenue")  { const v = amzNetEurOf(r); return v === null ? "—" : eur(v); }
       if (c.k === "converted")    { const v = amzConvOf(r); return v === null ? "—" : money(v); }
       if (c.k === "vat_amount")   { const v = amzVatOf(r); return v === null ? "—" : eur(v); }
       if (c.k === "digital_fee")  { const v = amzDigitalFeeOf(r); return v === null ? "—" : eur(v); }
-      // 促销/券、汇率快照取不到留空 — 数据补齐后自动显示
-      if (c.k === "promo_amt")       return nullNum(r.promo_amt) ? "—" : eur(r.promo_amt);
+      // 汇率快照取不到留空 — 数据补齐后自动显示
       if (c.k === "fx_snapshot")     return Number(r.fx_snapshot || 0) > 0 ? Number(r.fx_snapshot).toFixed(4) : "—";
     }
     const v = r[c.k];
@@ -5881,7 +5900,9 @@ function OrderRecords() {
   // Mano 行走 gpOf/convOf（佣金预估），CD 行走库值，两者在这里合流 — KK 2026-12-03
   const gpSum = view.reduce((s, r) => s + Number(gpOf(r) || 0), 0);
   const convSum = view.reduce((s, r) => (isRefund(r) ? s : s + (isAmz(r) ? Number(amzConvOf(r) || 0) : convOf(r))), 0);
-  const netEurSum = view.reduce((s, r) => (isRefund(r) ? s : s + netEurOf(r)), 0);
+  // 到手合计：亚马逊走扣款链 amzNetEurOf（库 net_revenue 空），CD/Mano 走 netEurOf
+  const netEurSum = view.reduce((s, r) => isRefund(r) ? s
+    : s + (isAmz(r) ? Number(amzNetEurOf(r) || 0) : netEurOf(r)), 0);
   // 汇率反推：只取「非退款 + net_revenue 与 converted 都有值」的行成对计算
   // （旧写法把亚马逊的 converted 算进分子，但亚马逊没有 net_revenue，导致汇率被拉高、营业额虚增）— KK 2026-12-07
   const fxPairRows = view.filter(r => !isRefund(r) && Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0);
