@@ -5626,6 +5626,8 @@ function OrderRecords() {
     if (r.pnl_exclude) return false;               // 直发单已剔出核算 — KK 2026-12-07
     const p = r.platform || "amazon";              // 老数据没有 platform, 一律视为亚马逊
     if (fPlat && p !== fPlat) return false;
+    // FBA 移除/移仓单（S01-/S02-/S03- 等非数字订单号）不是真实出售，一律不显示 (KK 2026-12-11)
+    if (p === "amazon" && r.order_no && !/^\d/.test(String(r.order_no))) return false;
     if (fStore && (r.store || "") !== fStore) return false;
     const day = String(r.order_date || "").slice(0, 10);   // YYYY-MM-DD
     if (fMonth && day.slice(0, 7) !== fMonth) return false;
