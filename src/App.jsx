@@ -5664,13 +5664,20 @@ function OrderRecords() {
   }, []);
   // 可改退款是否可售的：管理员 + 成都·推广(诗琪) — KK 2026-11-25 定（运营侧判断货能不能再卖）
   const canAuditRefund = ocRole === "admin" || ocRole === "cd_promotion";
-  const loadRows = () => {
-    supabase.from("order_records").select("*")
-      .order("order_date", { ascending: false }).limit(3000)
-      .then(({ data, error }) => {
-        if (error) { setErr(error.message); setRows([]); } else { setRows(data || []); setErr(""); }
-        setLoaded(true);
-      });
+  // 分页拉全量（KK 2026-12-11）：原来 limit(3000) 把 4183 单截掉最早的 1183 单，
+  // 页面最早只到 10-01（筛选店铺后更像停在 11-23），9 月的单根本不显示。
+  // PostgREST 单次硬上限 1000 → 每页 1000 循环 offset 累加，直到取完，9 月起全部可见。
+  const loadRows = async () => {
+    const PAGE = 1000, all = [];
+    for (let off = 0; ; off += PAGE) {
+      const { data, error } = await supabase.from("order_records").select("*")
+        .order("order_date", { ascending: false }).range(off, off + PAGE - 1);
+      if (error) { setErr(error.message); setRows([]); setLoaded(true); return; }
+      const part = data || [];
+      all.push(...part);
+      if (part.length < PAGE) break;   // 最后一页，取完了
+    }
+    setRows(all); setErr(""); setLoaded(true);
   };
   useEffect(() => { loadRows(); }, []);
   // CD 产品中文名映射：平台SKU → 我们自己的中文命名（主数据存在 inventory.product_name，库存页维护）
