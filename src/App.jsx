@@ -6086,10 +6086,10 @@ function OrderRecords() {
           <span title="客户实付含税售价 × 各行汇率快照之和；亚马逊分母固定为售价口径" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             营业额 {money(ttcCny)}
           </span>
-          <span title="亚马逊：(到手−退款)×汇率 − 到仓价×数量×汇率（取不到留空）；CD/Mano：沿用原口径" style={{ fontSize: 12, color: C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
+          <span title="亚马逊：(到手−退款)×汇率 − 到仓价×数量×汇率（取不到留空）；CD/Mano：沿用原口径" style={{ fontSize: 12, color: gpSum < 0 ? C.ref : C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${gpSum < 0 ? C.ref : C.line}` }}>
             毛利 {money(gpSum)}
           </span>
-          <span title="毛利率 = 毛利总额 ÷ 营业额总额（一次相除，不逐行平均）" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
+          <span title="毛利率 = 毛利总额 ÷ 营业额总额（一次相除，不逐行平均）" style={{ fontSize: 12, color: (gmPct !== null && gmPct < 0) ? C.ref : C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             毛利率 {gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}
           </span>
           {rows.some(r => r.pnl_exclude) && (
@@ -6150,7 +6150,7 @@ function OrderRecords() {
                   const qs = Math.round(sumOK("qty"));
                   return <div key={c.k} title={`已售 ${qs} 件（不含退款/取消的件数）`} style={{ textAlign: "right", color: C.ink, ...bd }}>{qs}</div>;
                 }
-                if (c.k === "gross_margin") return <div key={c.k} title="毛利率 = 毛利总额 ÷ 营业额总额" style={{ textAlign: "right", color: C.ink, ...bd }}>{gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}</div>;
+                if (c.k === "gross_margin") return <div key={c.k} title="毛利率 = 毛利总额 ÷ 营业额总额" style={{ textAlign: "right", color: (gmPct !== null && gmPct < 0) ? C.ref : C.ink, ...bd }}>{gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}</div>;
                 if (c.k === "refund") {
                   const refRows = view.filter(isRefund);
                   const refAmt = refRows.reduce((a, r) => a + Number(r.refund_amt || 0), 0);
@@ -6178,7 +6178,9 @@ function OrderRecords() {
                     : c.k === "converted" ? convSum
                     : c.k === "net_revenue" ? netEurSum
                     : sumOK(c.k);
-                  return <div key={c.k} style={{ textAlign: "right", color: c.hl ? C.brand : C.ink, ...bd }}>{c.t === "eur" ? eur(v) : money(v)}</div>;
+                  // 合计毛利为负同样标红 —— 但合计是「总体」不是单个产品，不加淡红底，只换字色
+                  const negSumGp = c.k === "gross_profit" && Number(v) < 0;
+                  return <div key={c.k} style={{ textAlign: "right", color: negSumGp ? C.ref : (c.hl ? C.brand : C.ink), ...bd }}>{c.t === "eur" ? eur(v) : money(v)}</div>;
                 }
                 return <div key={c.k} style={bd} />;
               })}
@@ -6187,6 +6189,13 @@ function OrderRecords() {
             {view.map((r, i) => {
               const rRef = isRefund(r);
               const tone = rRef ? refTone(r) : null;
+              // 负利润标红：毛利为负就是亏钱，毛利¥ / 毛利率两列一起红 + 加粗，
+              // 毛利格子再垫一层淡红底，扫表时一眼能跳出来（KK 2026-12-11）
+              const gpV = gpOf(r);
+              const gmV = gmOf(r);
+              const negGp = gpV !== null && gpV !== undefined && Number(gpV) < 0;
+              const negGm = gmV !== null && gmV !== undefined && Number(gmV) < 0;
+              const isGpCol = c => c.k === "gross_profit" || c.k === "gross_margin";
               return (
               <div key={r.id} style={{
                 display: "grid", gridTemplateColumns: OC_GRID,
@@ -6205,8 +6214,11 @@ function OrderRecords() {
                       borderRight: `1px solid ${C.line}`,
                       // 退款列已是金额(€)，右对齐才和统计行一致 —— 原来左对齐会与合计行错位 (KK 2026-11-26)
                       textAlign: ["idx", "order_date", "order_no", "region", "product", "sku"].includes(c.k) ? "left" : "right",
-                      fontWeight: rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400),
-                      color: c.hl ? (rRef ? C.ref : C.brand)
+                      // 负利润压过一切配色：亏钱的单必须是红的（退款行本来就是红，不冲突）
+                      fontWeight: (negGp && isGpCol(c)) ? 700 : (rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400)),
+                      background: (c.k === "gross_profit" && negGp) ? C.refBg : undefined,
+                      color: (negGp && c.k === "gross_profit") || (negGm && c.k === "gross_margin") ? C.ref
+                        : c.hl ? (rRef ? C.ref : C.brand)
                         : c.k === "idx" ? C.faint
                         : c.k === "refund" ? (rRef ? C.ref : C.faint)
                         : c.k === "refund_saleable" ? (!rRef ? C.faint : r.refund_saleable === true ? C.brand : r.refund_saleable === false ? C.ref : C.watch)
