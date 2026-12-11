@@ -5726,7 +5726,9 @@ function OrderRecords() {
   // Mano 接口不返回佣金/配送费（试过 20+ 端点全 404），只有「税后收入」。
   // 自发货单：无处理费、无 FBC、无环保金 → 平台只抽佣金。
   // 佣金按合同费率 15% 暂估（基数 = 去税收入 HT，VAT 不抽成）；拿到月结账单后覆盖为真值。
-  const MANO_COMM_RATE = 0.15;
+  // 兜底费率：仅在「还没有账单真值」的新单上临时用。ManoMano 真实佣金 = HT 的 20%（卖家券扣减基数后），
+  // 真值由后台账单导出经 scripts/mm_fee_sync.py 写入 commission_amt（KK 2026-12-11 纠正 15%→20%）
+  const MANO_COMM_RATE = 0.20;
   const isMano = (r) => (r.platform || "") === "manomano";
   const nullNum = (v) => v === null || v === undefined || v === "";
   const rowRate = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
@@ -5886,12 +5888,14 @@ function OrderRecords() {
     // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
     // 销售佣金折扣、环保金亚马逊后台没有 → 不设列（KK 明确）
     // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
-    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 按合同 15%（HT 基数）暂估；亚马逊=商品价格的销售佣金" },
+    { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano = 后台账单 COMMISSION_VAT_EXCL 真值（HT 的 20%，卖家券会先扣减基数）；亚马逊=商品价格的销售佣金" },
     ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
     // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
     ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
+    // 环保金(生态贡献金)：ManoMano 后台台账 ECO_CONTRIBUTION 真值，按件/品类收，每单几毛 (KK 2026-12-11)
+    ...(view.some(r => (r.platform || "amazon") === "manomano") ? [{ k: "eco_tax", l: "环保金", w: 60, t: "eur", tip: "生态贡献金/环保金 — 取 ManoMano 台账 ECO_CONTRIBUTION_VAT_EXCL（不含税）" }] : []),
   ];
   const OC = [
     // 列宽按「统计行合计值」定：合计最大 ¥134,454.79 / €31,974.62，窄了就会数字互相压到一起 (KK 2026-11-26)
@@ -5934,7 +5938,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "eco_tax", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -6042,7 +6046,7 @@ function OrderRecords() {
       if (r.fbc_fee === null || r.fbc_fee === undefined || r.fbc_fee === "") return "—";
       return eur(r.fbc_fee);
     }
-    // ManoMano：佣金按 15% 暂估、到手与毛利现场算（库里为空也一定有数）— KK 2026-12-03
+    // ManoMano：佣金/到手/毛利优先用库里的账单真值，缺真值才按 20% 兜底 — KK 2026-12-11
     if (isMano(r) && c.k === "commission_amt") return eur(manoComm(r));
     if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
     if (isMano(r) && c.k === "converted") return money(convOf(r));
