@@ -1840,13 +1840,19 @@ function Shipments() {
   const [pasteIn, setPasteIn] = useState(null);
   const [pasteBusy, setPasteBusy] = useState(false);
 
+  // 切平台/店铺/批次时可能有多条请求在飞：只认最后一次，晚到的旧响应直接丢弃
+  // 否则切到 ManoMano 后，亚马逊那条慢请求（2000 行发货 + 4000 条跟踪）晚到会把店铺下拉和在途面板
+  // 又刷回亚马逊的 6 家店 + FBA 批次，看起来像「ManoMano 有一堆店」— KK 2026-12-11
+  const loadSeq = useRef(0);
   const load = async () => {
+    const seq = ++loadSeq.current;
     let q = supabase.from("shipments").select("*").eq("platform", platView);
     if (myStores) q = q.in("store", myStores);
     if (filterStore) q = q.eq("store", filterStore);
     if (filterBatch.length) q = q.in("ship_batch", filterBatch);
     // 倒序：越新的发货越靠前（KK 2026-11-30）
     const { data, error } = await q.order("ship_date", { ascending: false }).limit(2000);
+    if (seq !== loadSeq.current) return;          // 已经有更新的请求 → 本次结果作废
     if (error) { alert("读取失败(请先建表 shipments): " + error.message); return; }
     setRows(data || []);
     // 下拉选项每次都按当前平台重算 —— 切平台后店铺/批次列表必须跟着变
@@ -1854,6 +1860,7 @@ function Shipments() {
       let qa = supabase.from("shipments").select("store, ship_batch, ship_date").eq("platform", platView);
       if (myStores) qa = qa.in("store", myStores);
       const { data: all } = await qa;
+      if (seq !== loadSeq.current) return;
       // 店铺下拉 = 该平台固定账号 + 库里实际出现过的店 (即使没发货记录也要能选到)
       // 亚马逊固定 6 家；CD 固定「梦想」；Mano 固定「飞鸟」— 与订单记录页同一口径
       const dataStores = [...new Set((all || []).map(r => r.store).filter(Boolean))];
@@ -1865,6 +1872,7 @@ function Shipments() {
       setBatchOpts(Object.keys(m).sort((a, b) => String(m[b]).localeCompare(String(m[a]))));
       // 在途节点：按批次聚合成「最新一条打头」的历史
       const { data: tk } = await supabase.from("ship_tracking").select("*").order("tracked_at", { ascending: false }).limit(4000);
+      if (seq !== loadSeq.current) return;
       const tm = {};
       (tk || []).forEach(x => { (tm[x.ship_batch] = tm[x.ship_batch] || []).push(x); });
       setTrack(tm);
@@ -2622,8 +2630,15 @@ function Shipments() {
           {/* 收窄角色(黄丹)只给亚马逊, 平台下拉不显示 */}
           {!myStores && <>
             <span style={{ fontSize: 12, color: C.sub }}>平台:</span>
-            <select value={filterPlatform}
-              onChange={e => { setFilterPlatform(e.target.value); setFilterStore(""); setFilterBatch([]); }}
+          <select value={filterPlatform}
+            onChange={e => {
+              const v = e.target.value;
+              setFilterPlatform(v); setFilterStore(""); setFilterBatch([]);
+              // 不等异步: 店铺下拉立刻收窄成新平台自己的账号, 行也清掉 —
+              // 否则切 ManoMano 的瞬间会残留亚马逊 6 家店 + 亚马逊批次 (KK 2026-12-11)
+              setStoreOpts(myStores || (PLAT_ACCOUNTS[v] || []));
+              setRows([]); setBatchOpts([]);
+            }}
               style={{ padding: "6px 10px", background: C.bg, border: `1px solid ${filterPlatform !== "amazon" ? C.brand : C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, fontWeight: filterPlatform !== "amazon" ? 700 : 400 }}>
               {PLATFORMS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
             </select>
@@ -3917,17 +3932,22 @@ function InventoryStats() {
     () => isManom ? rows.filter(r => Number(r.stock_qty ?? r.listed_qty ?? 0) > 0 && !isLive(r)).length : 0,
     [rows, isManom]
   );
+  // 同发货记录：只认最后一次请求的结果，防止切平台后旧响应晚到把店铺下拉刷回上一平台 — KK 2026-12-11
+  const invSeq = useRef(0);
   const load = () => {
+    const seq = ++invSeq.current;
     let q = supabase.from("inventory").select("*").eq("platform", platView).order("ship_date", { ascending: false });
     if (myStores) q = q.in("store", myStores);
     if (filterStore) q = q.eq("store", filterStore);
     q.then(({ data, error }) => {
+      if (seq !== invSeq.current) return;
       if (error) { setErr(error.message); setRows([]); return; }
       setRows(data || []); setErr("");
       // 拉当前平台的 store 去重: 亚马逊合并 KK 写死的 6 家, 其他平台用库里实际出现过的
       let qa = supabase.from("inventory").select("store,stock_qty,listed_qty,landed_cost").eq("platform", platView);
       if (myStores) qa = qa.in("store", myStores);
       qa.then(({ data: all }) => {
+        if (seq !== invSeq.current) return;
         const fromDb = [...new Set((all || []).map(r => r.store).filter(Boolean))];
         // 各店铺当下在库金额：件数 × 到仓价；条数只数有货的行
         const agg = {};
@@ -3941,7 +3961,12 @@ function InventoryStats() {
           agg[st] = o;
         });
         setStoreMoney(agg);
-        if (platView !== "amazon") { setStoreOpts(fromDb.sort()); return; }
+        if (platView !== "amazon") {
+          // 该平台固定账号(CD 梦想 / Mano 飞鸟) + 库里实际出现过的店，别只靠库里的，否则下拉会缺
+          const base = PLAT_ACCOUNTS[platView] || [];
+          setStoreOpts([...new Set([...base, ...fromDb])].sort());
+          return;
+        }
         setStoreOpts(() => {
           const merged = myStores ? [...new Set([...myStores, ...fromDb.filter(s => myStores.includes(s))])] : [...new Set([...ALL_STORES, ...fromDb])];
           return merged.sort();
@@ -4288,7 +4313,13 @@ function InventoryStats() {
           {!myStores && <>
           <span style={{ fontSize: 12, color: C.sub }}>平台:</span>
           <select value={filterPlatform}
-            onChange={e => { setFilterPlatform(e.target.value); setFilterStore(""); resetInvFilter(); }}
+            onChange={e => {
+              const v = e.target.value;
+              setFilterPlatform(v); setFilterStore(""); resetInvFilter();
+              // 店铺下拉立刻切到新平台自己的账号，行也清空，避免残留上一平台的数据 — KK 2026-12-11
+              setStoreOpts(myStores || (PLAT_ACCOUNTS[v] || []));
+              setRows([]);
+            }}
             style={{ padding: "5px 10px", background: C.bg, border: `1px solid ${filterPlatform !== "amazon" ? C.brand : C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, fontWeight: filterPlatform !== "amazon" ? 700 : 400 }}>
             {PLATFORMS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
           </select>
