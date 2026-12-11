@@ -5706,7 +5706,10 @@ function OrderRecords() {
     if (nullNum(r.commission_amt)) return null;
     return Number((Number(r.commission_amt) * AMZ_DIGITAL_FEE_RATE).toFixed(2));
   };
-  // 到手（欧元）= 含税售价 − 商城预扣VAT − 佣金 − FBA处理费 − 数字服务费
+  // FBA 配送费：后台「亚马逊物流基础服务费」= API ItemFee.FBAPerUnitFulfillmentFee，库里存 service_fee
+  // 取不到留空（不填 0），数据回写后自动显示真值
+  const amzFbaFeeOf = (r) => nullNum(r.service_fee) ? null : Number(r.service_fee);
+  // 到手（欧元）= 含税售价 − 商城预扣VAT − 佣金 − FBA配送费 − 数字服务费
   // 与亚马逊后台「交易详情」扣款链完全一致（KK 2026-12-11 确认）。
   // 销售佣金折扣 / 环保金：亚马逊无此两项，不计入（KK 明确）。
   // 库里 service_fee / digital_fee 当前全空 → 按 0 计（视为暂无此项），到手会略偏高；
@@ -5716,7 +5719,8 @@ function OrderRecords() {
     const vat = amzVatOf(r);
     const comm = nullNum(r.commission_amt) ? null : Number(r.commission_amt);
     if (ttc === null || vat === null || comm === null) return null;
-    const fee = nullNum(r.service_fee) ? 0 : Math.abs(Number(r.service_fee));
+    const fba = amzFbaFeeOf(r);
+    const fee = fba === null ? 0 : Math.abs(fba);
     const digi = amzDigitalFeeOf(r);
     const digiAbs = digi === null ? 0 : Math.abs(digi);
     return Number((ttc - Math.abs(vat) - Math.abs(comm) - fee - digiAbs).toFixed(2));
@@ -5764,9 +5768,11 @@ function OrderRecords() {
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     { k: "vat_amount", l: "VAT", w: 72, t: "eur" },
     { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
-    // 佣金 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
-    // 销售佣金折扣、环保金、处理费(service_fee)亚马逊后台没有/库里全空 → 不设列（KK 明确）
+    // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
+    // 销售佣金折扣、环保金亚马逊后台没有 → 不设列（KK 明确）
+    // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
     { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 按合同 15%（HT 基数）暂估；亚马逊=商品价格的销售佣金" },
+    ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
@@ -5790,7 +5796,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "service_fee", "digital_fee", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -5883,6 +5889,7 @@ function OrderRecords() {
       if (c.k === "net_revenue")  { const v = amzNetEurOf(r); return v === null ? "—" : eur(v); }
       if (c.k === "converted")    { const v = amzConvOf(r); return v === null ? "—" : money(v); }
       if (c.k === "vat_amount")   { const v = amzVatOf(r); return v === null ? "—" : eur(v); }
+      if (c.k === "service_fee")  { const v = amzFbaFeeOf(r); return v === null ? "—" : eur(v); }
       if (c.k === "digital_fee")  { const v = amzDigitalFeeOf(r); return v === null ? "—" : eur(v); }
       // 汇率快照取不到留空 — 数据补齐后自动显示
       if (c.k === "fx_snapshot")     return Number(r.fx_snapshot || 0) > 0 ? Number(r.fx_snapshot).toFixed(4) : "—";
