@@ -5087,6 +5087,8 @@ function AfterStock() {
   const [pwd, setPwd] = useState("");
   const [pwdErr, setPwdErr] = useState("");
   const [saving, setSaving] = useState(false);
+  // 顶部平台下拉 (KK 2026-12-11 加): 与库存统计/发货记录同一口径, 先选平台再选店铺
+  const [platF, setPlatF] = useState("amazon");
   const [storeF, setStoreF] = useState("");   // 顶部店铺下拉: "" = 全部店铺
   const PWD = "852963";
 
@@ -5097,7 +5099,8 @@ function AfterStock() {
   }, []);
   // 写权限白名单 (⚠️ 必须写在 role 的 useState 之后, 否则 TDZ 报错 → 整页白屏)
   const canEdit = ["admin", "fr", "cd_supplier"].includes(role || "");
-  const STORES = OPS_FIXED_STORES;
+  // 店铺候选随平台变：亚马逊 6 家 / Cdiscount「梦想」/ ManoMano「飞鸟」— 与订单记录同一口径
+  const STORES = (PLAT_ACCOUNTS[platF] || OPS_FIXED_STORES).slice();
 
   const load = () => {
     supabase.from("after_stock").select("*")
@@ -5108,7 +5111,7 @@ function AfterStock() {
           setErr("");
           setList((data || []).map(r => {
             const blk = AS_KIND_TO_BLOCK[r.kind] || (r.kind || "amz_return");
-            const o = { key: `id:${r.id}`, id: r.id, kind: blk, blk };
+            const o = { key: `id:${r.id}`, id: r.id, kind: blk, blk, platform: r.platform || "amazon" };
             for (const k of AS_KEYS) {
               const v = r[k];
               o[k] = (v === null || v === undefined) ? "" : (AS_NUM_KEYS.includes(k) ? Number(v) : v);
@@ -5132,6 +5135,7 @@ function AfterStock() {
     const key = `new:${Date.now()}`;
     const o = { key, id: null, kind, blk: kind };
     for (const k of AS_KEYS) o[k] = "";
+    o.platform = platF;                       // 新行归属当前所选平台
     o.rec_date = today;                       // 新增行默认填今天, 其余留空
     o.store = storeF || "";                   // 顶部选了具体店铺 → 新行自动归属该店铺
     setList(p => [...p, o]);
@@ -5147,11 +5151,14 @@ function AfterStock() {
   const pendingUpd = dirtyRows.filter(r => r.id);
   const pendingNew = dirtyRows.filter(r => !r.id && AS_KEYS.some(k => k !== "rec_date" && String(r[k] ?? "").trim() !== ""));
   const pendingCount = pendingUpd.length + pendingNew.length + removed.length;
+  // 平台口径: 老行没有 platform 时按亚马逊算 (2026-12-11 之前库里 204 行全是亚马逊退回)
+  const platOf = (r) => r.platform || "amazon";
+  const platRows = list.filter(r => platOf(r) === platF);
   // 库里存在但 kind 不在三个区块内的行 (历史/外部导入造成) → 单独提示, 避免「显示总数却看不到」
-  const orphanRows = list.filter(r => !AS_BLOCKS.some(b => b.key === r.blk));
+  const orphanRows = platRows.filter(r => !AS_BLOCKS.some(b => b.key === r.blk));
 
   const payloadOf = (r) => {
-    const o = { kind: r.kind };
+    const o = { kind: r.kind, platform: platOf(r) };
     for (const k of AS_KEYS) {
       const raw = r[k];
       o[k] = AS_NUM_KEYS.includes(k)
@@ -5229,16 +5236,21 @@ function AfterStock() {
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 700 }}>海外仓售后库存</div>
+        {/* 平台 → 店铺 两级筛选 (KK 2026-12-11 加): 先选平台, 店铺候选跟着变 */}
+        <select value={platF} onChange={e => { setPlatF(e.target.value); setStoreF(""); }} title="按平台筛选"
+          style={{ padding: "6px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none", minWidth: 110, colorScheme: "dark", cursor: "pointer" }}>
+          {PLATFORMS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+        </select>
         <select value={storeF} onChange={e => setStoreF(e.target.value)} title="按店铺筛选"
           style={{ padding: "6px 10px", background: C.bg, border: `1px solid ${storeF ? C.brand : C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none", minWidth: 130, colorScheme: "dark", cursor: "pointer" }}>
           <option value="">全部店铺</option>
           {STORES.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        {storeF && <button onClick={() => setStoreF("")}
+        {(storeF || platF !== "amazon") && <button onClick={() => { setStoreF(""); setPlatF("amazon"); }}
           style={{ padding: "5px 10px", background: "transparent", color: C.sub, border: `1px solid ${C.line}`, borderRadius: 6, fontSize: 11, cursor: "pointer" }}>清除筛选</button>}
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <span style={{ fontSize: 11, color: C.faint }}>
-            共 {list.length} 条 · 三区块显示 {list.length - orphanRows.length} 条{storeF ? ` · 当前店铺 ${list.filter(r => r.store === storeF).length} 条` : ""}
+            共 {platRows.length} 条 · 三区块显示 {platRows.length - orphanRows.length} 条{storeF ? ` · 当前店铺 ${platRows.filter(r => r.store === storeF).length} 条` : ""}
           </span>
           {canEdit && pendingCount > 0 && (
             <button onClick={submitAll}
@@ -5269,12 +5281,13 @@ function AfterStock() {
 
       {loaded && roleReady && AS_BLOCKS.map(b => {
         const cols = b.cols || AS_FALLBACK_COLS;
-        const rows = list.filter(r => r.blk === b.key && (!storeF || r.store === storeF));
+        const rows = platRows.filter(r => r.blk === b.key && (!storeF || r.store === storeF));
         const grid = asGridOf(cols);
         return (
           <div key={b.key} style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, marginBottom: 16, overflow: "hidden" }}>
             <div style={{ padding: "11px 14px", background: "#1f3a68", color: "#fff", fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <span>{b.label}</span>
+              {/* 区块①的标题跟着平台走：切到 CD/Mano 时不该再写「亚马逊」 */}
+              <span>{b.key === "amz_return" ? `${PLATFORM_LABEL[platF] || ""}退回海外仓记录` : b.label}</span>
               {!b.cols && <span style={{ fontSize: 10, color: "#c8d6ea", fontWeight: 500, border: "1px solid #4a6a9a", borderRadius: 4, padding: "1px 6px" }}>列待定</span>}
               <span style={{ marginLeft: "auto", fontSize: 11, color: "#c8d6ea", fontWeight: 500 }}>{rows.length} 条</span>
               {canEdit && (
@@ -5323,7 +5336,7 @@ function AfterStock() {
 
                 {rows.length === 0 && (
                   <div style={{ padding: "34px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
-                    {storeF ? `「${storeF}」暂无记录` : "暂无记录"}{canEdit ? "，点右上「+ 新增一行」开始录入" : ""}
+                    {storeF ? `「${storeF}」暂无记录` : `${PLATFORM_LABEL[platF] || ""}暂无记录`}{canEdit ? "，点右上「+ 新增一行」开始录入" : ""}
                   </div>
                 )}
 
