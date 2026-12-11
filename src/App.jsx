@@ -5725,9 +5725,13 @@ function OrderRecords() {
   // 必备三项(售价/VAT/佣金)齐才算；附加项取不到按 0（视为暂无此项），回写后本行自动精确。
   const amzNetEurOf = (r) => {
     const ttc = nullNum(r.revenue_ttc) ? null : Number(r.revenue_ttc);
-    const vat = amzVatOf(r);
     const comm = nullNum(r.commission_amt) ? null : Number(r.commission_amt);
-    if (ttc === null || vat === null || comm === null) return null;
+    if (ttc === null || comm === null) return null;
+    // 预扣VAT：API 回写的 vat_withheld 是真值（后台「商城预扣税」）→ 优先；
+    // 未回写的行回退到 amzVatOf（反算/商品税）。两者差 ≤0.02 时一致。(KK 2026-12-11)
+    const vatWh = nullNum(r.vat_withheld) ? null : Math.abs(Number(r.vat_withheld));
+    const vat = vatWh !== null ? vatWh : amzVatOf(r);
+    if (vat === null) return null;
     const z = (v) => v === null ? 0 : v;
     const fba = amzFbaFeeOf(r);
     const digi = amzDigitalFeeOf(r);
