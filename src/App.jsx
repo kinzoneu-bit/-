@@ -5709,21 +5709,37 @@ function OrderRecords() {
   // FBA 配送费：后台「亚马逊物流基础服务费」= API ItemFee.FBAPerUnitFulfillmentFee，库里存 service_fee
   // 取不到留空（不填 0），数据回写后自动显示真值
   const amzFbaFeeOf = (r) => nullNum(r.service_fee) ? null : Number(r.service_fee);
-  // 到手（欧元）= 含税售价 − 商城预扣VAT − 佣金 − FBA配送费 − 数字服务费
-  // 与亚马逊后台「交易详情」扣款链完全一致（KK 2026-12-11 确认）。
-  // 销售佣金折扣 / 环保金：亚马逊无此两项，不计入（KK 明确）。
-  // 库里 service_fee / digital_fee 当前全空 → 按 0 计（视为暂无此项），到手会略偏高；
-  // 但 售价 / VAT / 佣金 必须齐，否则留空不硬算。数据回写后本行自动精确。
+  // 订单级附加项：API 有真值、库里待回写。统一按【正值大小】约定（API 里是负数），取不到留空。
+  // 挖自 Finances API 近3个月(3007单)，全部可挂 AmazonOrderId —— KK 2026-12-11 确认。
+  const amzPosOf = (v) => nullNum(v) ? null : Math.abs(Number(v));
+  const amzShippingFeeOf   = (r) => amzPosOf(r.shipping_fee);          // 运费收入 ItemCharge.ShippingCharge
+  const amzShippingTaxOf   = (r) => amzPosOf(r.shipping_tax);          // 运费税 ItemCharge.ShippingTax
+  const amzPromoOf         = (r) => amzPosOf(r.promo_amt);             // 促销券 Promotion
+  const amzShipCbOf        = (r) => amzPosOf(r.shipping_chargeback);   // 运费返点 ItemFee.ShippingChargeback
+  const amzRefundCommOf    = (r) => amzPosOf(r.refund_commission);     // 退款手续费 RefundCommission
+  const amzCommRefundOf    = (r) => amzPosOf(r.commission_refund);     // 佣金退回(退款事件 Commission)
+  const amzDigiRefundOf    = (r) => amzPosOf(r.digital_fee_refund);    // 数字服务费退回(退款事件 DigitalServicesFee)
+  // 到手（欧元）= 含税售价 + 运费 + 运费税 − 商城预扣VAT − 佣金 − FBA配送费 − 数字服务费
+  //              − 促销券 − 运费返点 − 退款手续费 + 佣金退回 + 数字服务费退回
+  // 与亚马逊后台「交易详情」扣款链一致（KK 2026-12-11 确认）。销售佣金折扣/环保金无此项不计。
+  // 必备三项(售价/VAT/佣金)齐才算；附加项取不到按 0（视为暂无此项），回写后本行自动精确。
   const amzNetEurOf = (r) => {
     const ttc = nullNum(r.revenue_ttc) ? null : Number(r.revenue_ttc);
     const vat = amzVatOf(r);
     const comm = nullNum(r.commission_amt) ? null : Number(r.commission_amt);
     if (ttc === null || vat === null || comm === null) return null;
+    const z = (v) => v === null ? 0 : v;
     const fba = amzFbaFeeOf(r);
-    const fee = fba === null ? 0 : Math.abs(fba);
     const digi = amzDigitalFeeOf(r);
-    const digiAbs = digi === null ? 0 : Math.abs(digi);
-    return Number((ttc - Math.abs(vat) - Math.abs(comm) - fee - digiAbs).toFixed(2));
+    return Number((
+      ttc
+      + z(amzShippingFeeOf(r)) + z(amzShippingTaxOf(r))
+      - Math.abs(vat) - Math.abs(comm)
+      - z(fba === null ? null : Math.abs(fba))
+      - z(digi === null ? null : Math.abs(digi))
+      - z(amzPromoOf(r)) - z(amzShipCbOf(r)) - z(amzRefundCommOf(r))
+      + z(amzCommRefundOf(r)) + z(amzDigiRefundOf(r))
+    ).toFixed(2));
   };
   // 到手¥ = 到手(€) × 汇率快照（不是含税售价 × 7.2）；到手为空则留空
   const amzConvOf = (r) => {
@@ -5768,12 +5784,21 @@ function OrderRecords() {
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     { k: "vat_amount", l: "VAT", w: 72, t: "eur" },
     { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 — 扣除 VAT 后的净销售额" },
+    // 运费收入项：客户支付的运费+运费税（API ItemCharge.ShippingCharge/ShippingTax），回写后出真值 (KK 2026-12-11)
+    ...(view.some(isAmz) ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — 取 ItemCharge.ShippingCharge；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "shipping_tax", l: "运费税", w: 62, t: "eur", tip: "运费对应税费 — 取 ItemCharge.ShippingTax；未回写前显示 —" }] : []),
     // 佣金 / FBA配送费 / 数字服务费：亚马逊后台「交易详情」的平台扣费 (KK 2026-12-11)
     // 销售佣金折扣、环保金亚马逊后台没有 → 不设列（KK 明确）
     // FBA配送费=后台「亚马逊物流基础服务费」(API ItemFee.FBAPerUnitFulfillmentFee)，仅亚马逊显示
     { k: "commission_amt", l: "佣金", w: 72, t: "eur", tip: "CD 取接口真值；ManoMano 按合同 15%（HT 基数）暂估；亚马逊=商品价格的销售佣金" },
     ...(view.some(isAmz) ? [{ k: "service_fee", l: "FBA配送费", w: 76, t: "eur", tip: "后台「亚马逊物流基础服务费」— 取 ItemFee.FBAPerUnitFulfillmentFee 真值；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "digital_fee", l: "数字服务费", w: 72, t: "eur", tip: "法国 3%×佣金；取到 ItemFee.DigitalServicesFee 真值后自动覆盖" }] : []),
+    // 订单级附加扣款/冲回项：均可挂 AmazonOrderId，API 有真值、库里待回写 (KK 2026-12-11)
+    ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "refund_commission", l: "退款手续费", w: 72, t: "eur", tip: "退款时扣的佣金手续费 — 取 RefundCommission；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "commission_refund", l: "佣金退回", w: 66, t: "eur", tip: "退款时退还的佣金 — 取退款事件 Commission；未回写前显示 —" }] : []),
+    ...(view.some(isAmz) ? [{ k: "digital_fee_refund", l: "数服费退回", w: 72, t: "eur", tip: "退款时退还的数字服务费 — 取退款事件 DigitalServicesFee；未回写前显示 —" }] : []),
     // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
       ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
@@ -5796,7 +5821,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "commission_amt", "service_fee", "digital_fee", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -5891,6 +5916,14 @@ function OrderRecords() {
       if (c.k === "vat_amount")   { const v = amzVatOf(r); return v === null ? "—" : eur(v); }
       if (c.k === "service_fee")  { const v = amzFbaFeeOf(r); return v === null ? "—" : eur(v); }
       if (c.k === "digital_fee")  { const v = amzDigitalFeeOf(r); return v === null ? "—" : eur(v); }
+      // 订单级附加项：库里无真值 → 显示 —，回写后自动显示金额
+      const amzExtra = {
+        shipping_fee: amzShippingFeeOf, shipping_tax: amzShippingTaxOf,
+        promo_amt: amzPromoOf, shipping_chargeback: amzShipCbOf,
+        refund_commission: amzRefundCommOf, commission_refund: amzCommRefundOf,
+        digital_fee_refund: amzDigiRefundOf,
+      }[c.k];
+      if (amzExtra) { const v = amzExtra(r); return v === null ? "—" : eur(v); }
       // 汇率快照取不到留空 — 数据补齐后自动显示
       if (c.k === "fx_snapshot")     return Number(r.fx_snapshot || 0) > 0 ? Number(r.fx_snapshot).toFixed(4) : "—";
     }
