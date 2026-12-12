@@ -688,7 +688,7 @@ export default function App() {
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
           ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
           // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["cross", "跨站点开发"], ["progress", "链接进度"], ["score", "链接评分"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
+          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
           ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
           // 库存对账: 库存减少 vs 订单出单，运营/财务/供应链可见 — KK 2026-11-26 定
           ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
@@ -724,8 +724,7 @@ export default function App() {
         <ErrorBoundary key={tab}>
         {tab === "kpi" && <KpiDashboard />}
         {tab === "shelf" && <Shelf />}
-        {tab === "overview" && <Overview siteEvals={siteEvals} onPick={(p) => { setSel(p); setTab("cross"); }} />}
-        {tab === "cross" && <CrossSite sel={sel} setSel={setSel} />}
+        {tab === "overview" && <Overview siteEvals={siteEvals} onPick={(p) => { setSel(p); setTab("progress"); }} />}
         {tab === "track" && <Track selSku={selSku} setSelSku={setSelSku} />}
         {tab === "progress" && <LinkProgress />}
         {tab === "purchase" && <Purchase />}
@@ -1458,132 +1457,6 @@ function collectSearchable() {
     });
   });
   return items;
-}
-
-function CrossSite({ sel, setSel }) {
-  const [q, setQ] = useState("");
-  const [siteMark, setSiteMark] = useState({}); // {itemIdx-site: 'analyzing'}
-  const all = useMemo(() => collectSearchable(), []);
-  const matches = q.trim()
-    ? all.filter(i => i.name.toLowerCase().includes(q.toLowerCase()) || (i.leafName || "").toLowerCase().includes(q.toLowerCase()))
-    : [];
-  const [selIdx, setSelIdx] = useState(0);
-  const item = matches[selIdx] || null;
-
-  return (
-    <div>
-      <SectionTitle t="产品跨站对比" sub="搜索类目名或产品名 — 查看在 FR / DE / UK 三站的评估状态" />
-
-      {/* 搜索框 */}
-      <div style={{ marginBottom: 18 }}>
-        <input value={q} onChange={(e) => { setQ(e.target.value); setSelIdx(0); }}
-          placeholder="输入类目名或产品名，如 防吠项圈 / 电子围栏01 / 封口机..."
-          style={{ width: "100%", padding: "11px 14px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10, color: C.ink, fontSize: 13, outline: "none" }} />
-        {q.trim() && (
-          <div style={{ marginTop: 4, fontSize: 11, color: C.sub }}>
-            找到 {matches.length} 条 · 全库共 {all.length} 条可搜索
-          </div>
-        )}
-      </div>
-
-      {/* 匹配结果列表 (多条时显示) */}
-      {matches.length > 1 && (
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 18 }}>
-          {matches.slice(0, 10).map((m, i) => (
-            <div key={i} onClick={() => setSelIdx(i)} style={{ padding: "6px 12px", fontSize: 12, borderRadius: 8, cursor: "pointer", border: `1px solid ${i === selIdx ? C.brand : C.line}`, background: i === selIdx ? C.panel2 : "transparent", color: i === selIdx ? C.ink : C.sub }}>
-              {m.type === "product" ? "▪ " : "◆ "}{m.name}
-            </div>
-          ))}
-          {matches.length > 10 && <div style={{ fontSize: 11, color: C.faint, padding: "6px 4px" }}>+{matches.length - 10} 条未显示，请细化关键词</div>}
-        </div>
-      )}
-
-      {!q.trim() && (
-        <div style={{ padding: 40, textAlign: "center", color: C.faint, fontSize: 13, border: `1px dashed ${C.line}`, borderRadius: 12 }}>
-          输入关键词搜索。<br />
-          共 {all.length} 条可搜索（{all.filter(x => x.type === "leaf").length} 个末端类目 + {all.filter(x => x.type === "product").length} 个产品）。
-        </div>
-      )}
-
-      {q.trim() && !item && (
-        <div style={{ padding: 40, textAlign: "center", color: C.faint, fontSize: 13, border: `1px dashed ${C.line}`, borderRadius: 12 }}>
-          未找到匹配项
-        </div>
-      )}
-
-      {item && (
-        <>
-          {/* 命中项概览 */}
-          <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: 20, marginBottom: 20 }}>
-            <div style={{ fontSize: 11, color: C.sub, marginBottom: 4 }}>{item.type === "product" ? "产品" : "末端类目"}</div>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>{item.name}</div>
-            <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>{item.brand} · {item.store} · {item.group}</div>
-            <div style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>{item.path}</div>
-          </div>
-
-          {/* 三站卡片 */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
-            {["FR", "DE", "UK"].map(site => {
-              const isFR = site === "FR";
-              const mark = siteMark[`${selIdx}-${site}`];
-              const evaluated = isFR || mark;
-              return (
-                <div key={site} style={{ background: C.panel, border: `1px solid ${evaluated ? (isFR && item.frConclusion === "recommend" ? "#0f8b7e" : C.line) : C.line}`, borderRadius: 12, padding: 16, minHeight: 180, opacity: evaluated ? 1 : 0.85 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={{ fontWeight: 700, color: site === "FR" ? "#0f8b7e" : site === "DE" ? "#3f63c4" : "#7c53c3" }}>{site}</span>
-                    {isFR && <span style={{ fontSize: 11, color: "#0f8b7e" }}>在售/在调研</span>}
-                    {!isFR && (mark ? <span style={{ fontSize: 11, color: C.sub }}>{mark === "analyzing" ? "分析中" : "已评估"}</span>
-                      : <span style={{ fontSize: 11, color: C.faint }}>未评估</span>)}
-                  </div>
-
-                  {isFR ? (
-                    <div style={{ marginTop: 12, fontSize: 12, lineHeight: 1.8 }}>
-                      <div style={{ color: C.sub }}>状态</div>
-                      <div>{item.frStatus}</div>
-                      {item.type === "product" && (
-                        <>
-                          <div style={{ color: C.sub, marginTop: 8 }}>产品状态</div>
-                          <div>{SHELF_ST[item.productStatus]?.label}</div>
-                        </>
-                      )}
-                      {item.type === "leaf" && (
-                        <>
-                          <div style={{ color: C.sub, marginTop: 8 }}>产品数</div>
-                          <div>{item.products.length}</div>
-                        </>
-                      )}
-                    </div>
-                  ) : mark ? (
-                    <div style={{ marginTop: 12, fontSize: 12, lineHeight: 1.8, color: C.sub }}>
-                      <div>已标记为「{mark === "analyzing" ? "分析中" : "已评估"}」</div>
-                      <div style={{ fontSize: 11, color: C.faint, marginTop: 8 }}>Demo：真库版此处显示具体评估内容</div>
-                    </div>
-                  ) : (
-                    <div style={{ marginTop: 20, fontSize: 12, color: C.faint, textAlign: "center" }}>
-                      尚未在 {site} 站评估
-                    </div>
-                  )}
-
-                  {!isFR && !mark && (
-                    <button onClick={() => setSiteMark(s => ({ ...s, [`${selIdx}-${site}`]: "analyzing" }))}
-                      style={{ marginTop: 14, width: "100%", padding: "7px", background: "transparent", border: `1px solid ${C.line}`, color: C.sub, borderRadius: 8, fontSize: 12, cursor: "pointer" }}>
-                      标记为分析中
-                    </button>
-                  )}
-                  {!isFR && mark && (
-                    <button onClick={() => setSiteMark(s => ({ ...s, [`${selIdx}-${site}`]: undefined }))}
-                      style={{ marginTop: 14, width: "100%", padding: "7px", background: "transparent", border: `1px solid ${C.line}`, color: C.faint, borderRadius: 8, fontSize: 11, cursor: "pointer" }}>
-                      取消标记
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
-    </div>
-  );
 }
 
 // ---------------- SKU 跟踪 ----------------
