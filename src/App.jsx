@@ -9120,14 +9120,190 @@ function RateField({ month, canEdit, pwd, onRate }) {
 // ---------------- 店铺运维费用 ----------------
 // 维度: 月份 × 店铺 × 站点 × 费用类别 → 金额
 // 店铺筛选: 不选=全部店铺汇总(只读) / 选具体店铺=该店铺数据(可编辑)
-// ─────────────── 成本台账 (KK 2026-11-25) ───────────────
-// 原则：所有成本项必须在这里有位置 —— 能归单的归订单级，归不了单的归店铺级，
-// 连归级都做不到的单列「未归级」，绝不并入其他项。缺失的必须显性标出来，因为它直接影响毛利判断。
+// ─────────── 成本台账入口：CD 走账单映射表（2026-12-12），其余平台保留旧视图 ───────────
 function CostBook() {
   const PLATS = [["cdiscount", "Cdiscount · 梦想"], ["amazon", "亚马逊六店"], ["manomano", "ManoMano · 飞鸟"]];
   const cur = new Date();
   const [plat, setPlat] = useState("cdiscount");
   const [month, setMonth] = useState(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`);
+  const isCD = plat === "cdiscount";
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 15, fontWeight: 700 }}>{isCD ? "账单科目映射表" : "成本台账"}</div>
+        <span style={{ fontSize: 11, color: C.faint }}>
+          {isCD ? "平台账单有什么流水就列哪一行｜归属类别 · 能否拆到订单 · 本期实扣（原「成本台账」）" : "每一项成本都有归属位置，缺失的显性标出"}
+        </span>
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+          <select value={plat} onChange={e => setPlat(e.target.value)}
+            style={{ background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 6, padding: "5px 8px", fontSize: 12 }}>
+            {PLATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <input type="month" value={month} onChange={e => setMonth(e.target.value)}
+            style={{ background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 6, padding: "5px 8px", fontSize: 12 }} />
+        </div>
+      </div>
+      {isCD ? <CdLedgerMap month={month} /> : <LegacyCostBook plat={plat} month={month} />}
+    </div>
+  );
+}
+
+// ═══════════ 账单科目映射表（CD）｜KK 2026-12-12 定，取代原「成本台账」 ═══════════
+// 为什么换：旧版（2026-11-25）按「会计科目应该有哪些成本项」列了 20 项，9 项标「缺失」。
+// 实测平台从未收取入库处理费 / 销毁费 / 长期仓储附加 / 撤仓运费 / 平台罚款，
+// 不是我们漏记，是这项业务上不适用 —— 旧版等于天天报假警，看红条会误以为毛利算少了。
+// 新版改为「账单驱动」：平台账单有什么流水，就列哪一行；标明归属类别、能否拆到订单、本期实扣多少。
+// 没有的项就是没有，不再标红。
+// 数据源：opsfee_monthly（当月 6 类归集，2026 起由账单流水全量重建）+ fx_rates（当月汇率）
+const LEDGER_ROWS = [
+  { g: "A · 收入侧 → 进订单层", ref: "Sale（成交流水）", cn: "订单成交", cat: "不进费用 → 订单明细「取值栏」", how: "逐单可拆", sep: "ok",
+    note: "商品 + 买家运费 + 处理费；扣 VAT、环保金、处理费后进取值栏（佣金与 FBC 留到店铺层整块扣）" },
+  { g: "B · 计入店铺运维费用", ref: "Subscription", cn: "订阅月租", cat: "平台月费/服务费", how: "拆（独立流水）", sep: "ok",
+    note: "每月 1 笔固定扣：2025-03～2026-02 €39.99，2026-03 起 €89.99" },
+  { ref: "Commission produit + Commission 4x", cn: "商品佣金 + 分期手续费", cat: "平台佣金", how: "拆（逐单可归）", sep: "ok",
+    note: "4x 为分期付款手续费（2026 全年 €179.20）；interetBca 不在此列，见 C 组" },
+  { ref: "FfmShippingCost + FfmOrdersReturns", cn: "出库配送 + 退货处理", cat: "配送履约费", how: "部分拆（两类可分开，均无订单号）", sep: "part",
+    note: "平台出两张发票，出库与退货分得开，但都落不到具体订单" },
+  { ref: "FfmStorage", cn: "FBC 仓储保管", cat: "仓储", how: "拆（独立流水）", sep: "ok",
+    note: "月结保管费，无订单号" },
+  { ref: "Facture service + Avoir service", cn: "服务费发票（大杂烩）", cat: "平台服务费", how: "不拆（发票级总额）", sep: "no",
+    note: "内含账户管理费、便利服务费、广告投放、D3E 环保费；平台在 API 层只给总额，不给子项" },
+  { ref: "LogisticFee", cn: "物流作业费", cat: "其他平台费用(兜底)", how: "拆（独立流水）", sep: "ok",
+    note: "偶发，无订单号；2026 全年 6 笔，净额 €4.20" },
+  { g: "C · 不进费用（对冲或非成本）", ref: "interetBca", cn: "处理费冲回", cat: "不进费用（净额 0）", how: "—", sep: "none",
+    note: "与销售额内含的处理费等额对冲，计进佣金就重复扣一遍" },
+  { ref: "SecurityDeposit", cn: "保证金（Dépôt de garantie）", cat: "不进费用（押金池）", how: "—", sep: "none",
+    note: "2026 年 138 笔双向进出，净额 +€92.46；是资金占用，不是成本" },
+  { ref: "Refund + CommissionRestitution", cn: "退款 + 佣金返还", cat: "不进费用（订单层冲销）", how: "逐单可归", sep: "none",
+    note: "退款单在订单层作废、只按货损进店铺层；账单里再扣一遍就成了双扣" },
+];
+
+function CdLedgerMap({ month }) {
+  const [storeCost, setStoreCost] = useState({});
+  const [rate, setRate] = useState(7.2);
+  const [rev, setRev] = useState(null);
+  const [loaded, setLoaded] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    setLoaded(false);
+    const m0 = month + "-01";
+    const m1 = month + "-31";
+    Promise.all([
+      supabase.from("opsfee_monthly").select("category,amount").eq("platform", "cdiscount").eq("month", m0),
+      supabase.from("fx_rates").select("rate").eq("month", m0).limit(1),
+      supabase.from("order_records").select("value_bucket,refund").eq("platform", "cdiscount").gte("order_date", m0).lte("order_date", m1).limit(5000),
+    ]).then(([op, fx, orr]) => {
+      if (op.error) setErr("读取运维费用失败：" + op.error.message); else setErr("");
+      const m = {};
+      (op.data || []).forEach(r => { m[r.category] = (m[r.category] || 0) + Number(r.amount || 0); });
+      setStoreCost(m);
+      const rt = Number((fx.data && fx.data[0] && fx.data[0].rate) || 0) || 7.2;
+      setRate(rt);
+      const rows = orr.data || [];
+      setRev({
+        n: rows.length,
+        eur: rows.filter(r => String(r.refund || "否") !== "是").reduce((a, r) => a + Number(r.value_bucket || 0), 0),
+        refN: rows.filter(r => String(r.refund || "否") === "是").length,
+      });
+      setLoaded(true);
+    }).catch(e => { setErr(String(e)); setLoaded(false); });
+  }, [month]);
+
+  const E = (k) => Number(storeCost[k] || 0);
+  const COST_CATS = ["平台月费/服务费", "平台佣金", "配送履约费", "仓储", "平台服务费", "其他平台费用(兜底)"];
+  const costEur = COST_CATS.reduce((a, c) => a + E(c), 0);
+  const revEur = rev ? rev.eur : 0;
+  const SEP = { ok: [C.brand, "可拆"], part: [C.watch, "部分"], no: [C.ref, "不可拆"], none: [C.faint, "—"] };
+  const fmtEur = (v) => v === null || v === undefined ? "—" : "€" + Number(v).toFixed(2);
+  const fmtCny = (v) => v === null || v === undefined ? "—" : "¥" + Number(v).toFixed(2);
+  const amtOf = (r) => {
+    if (r.g) return null;
+    if (r.ref.startsWith("Sale")) return revEur;
+    if (r.sep === "none") return null;
+    return E(r.cat);
+  };
+  const COLS = "232px 150px 168px 100px 112px 1fr";
+
+  return (
+    <div>
+      {err && <div style={{ background: "rgba(192,91,82,.14)", border: `1px solid ${C.drop}`, color: C.ink, borderRadius: 8, padding: "10px 14px", fontSize: 12, marginBottom: 12 }}>{err}</div>}
+
+      <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10, overflow: "hidden" }}>
+        <div style={{ display: "grid", gridTemplateColumns: COLS, background: "#1f3a68", color: "#fff", fontSize: 11, fontWeight: 600 }}>
+          {["平台账单科目（流水）", "归属费用类别", "平台能否拆到订单", "本期 €", "本期 ¥", "说明"].map(h => (
+            <div key={h} style={{ padding: "9px 10px", borderRight: "1px solid rgba(255,255,255,.12)" }}>{h}</div>
+          ))}
+        </div>
+        {LEDGER_ROWS.map((r, i) => {
+          if (r.g) {
+            return (
+              <div key={"g" + i} style={{ background: C.panel2, padding: "7px 10px", fontSize: 11, fontWeight: 700, color: C.brand, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}` }}>
+                {r.g}
+              </div>
+            );
+          }
+          const amt = amtOf(r);
+          const sc = SEP[r.sep] || SEP.none;
+          const noData = amt === null || amt === undefined;
+          return (
+            <div key={r.ref} style={{ display: "grid", gridTemplateColumns: COLS, fontSize: 11, borderBottom: `1px solid ${C.line}`, background: i % 2 ? C.bg : "transparent" }}>
+              <div style={{ padding: "8px 10px", borderRight: `1px solid ${C.line}`, color: C.ink }}>
+                <div style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 10.5 }}>{r.ref}</div>
+                <div style={{ color: C.faint, fontSize: 10, marginTop: 1 }}>{r.cn}</div>
+              </div>
+              <div style={{ padding: "8px 10px", borderRight: `1px solid ${C.line}`, color: r.sep === "none" ? C.faint : C.ink, fontWeight: 600 }}>{r.cat}</div>
+              <div style={{ padding: "8px 10px", borderRight: `1px solid ${C.line}`, color: sc[0], fontWeight: 600 }}>{r.how}</div>
+              <div style={{ padding: "8px 10px", borderRight: `1px solid ${C.line}`, textAlign: "right", fontWeight: 600, color: noData ? C.faint : C.ink }}>{noData ? "—" : fmtEur(amt)}</div>
+              <div style={{ padding: "8px 10px", borderRight: `1px solid ${C.line}`, textAlign: "right", fontWeight: 600, color: noData ? C.faint : C.ink }}>{noData ? "—" : fmtCny(amt * rate)}</div>
+              <div style={{ padding: "8px 10px", color: C.sub, lineHeight: 1.55 }}>{r.note}</div>
+            </div>
+          );
+        })}
+        <div style={{ display: "grid", gridTemplateColumns: COLS, fontSize: 11, background: C.panel2, fontWeight: 700, borderTop: `2px solid ${C.line}` }}>
+          <div style={{ padding: "9px 10px", borderRight: `1px solid ${C.line}`, color: C.ink }}>计入运维费用合计（B 组 6 类）</div>
+          <div style={{ padding: "9px 10px", borderRight: `1px solid ${C.line}` }} />
+          <div style={{ padding: "9px 10px", borderRight: `1px solid ${C.line}` }} />
+          <div style={{ padding: "9px 10px", borderRight: `1px solid ${C.line}`, textAlign: "right", color: C.ink }}>{fmtEur(costEur)}</div>
+          <div style={{ padding: "9px 10px", borderRight: `1px solid ${C.line}`, textAlign: "right", color: C.ref }}>{fmtCny(costEur * rate)}</div>
+          <div style={{ padding: "9px 10px", color: C.faint, fontWeight: 400 }}>
+            {loaded && revEur > 0 ? `占当月销售额 ${(costEur * rate / (revEur * rate) * 100).toFixed(1)}%` : "当月无销售"}
+          </div>
+        </div>
+      </div>
+
+      {loaded && rev && (
+        <div style={{ marginTop: 12, display: "flex", gap: 22, flexWrap: "wrap", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10, padding: "13px 16px" }}>
+          {[
+            ["当月订单", rev.n + " 单（退款 " + rev.refN + " 单）", C.ink],
+            ["销售额（取值栏）", fmtCny(revEur * rate), C.brand],
+            ["运维费用", fmtCny(costEur * rate), C.ref],
+            ["汇率", "€1 = ¥" + rate, C.sub],
+          ].map(([l, v, col]) => (
+            <div key={l}>
+              <div style={{ color: C.faint, fontSize: 10, marginBottom: 2 }}>{l}</div>
+              <div style={{ fontWeight: 700, color: col, fontSize: 13 }}>{v}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ marginTop: 12, background: "rgba(226,86,76,.09)", border: `1px solid ${C.ref}`, borderRadius: 10, padding: "12px 15px", fontSize: 11.5, lineHeight: 1.85, color: C.sub }}>
+        <div style={{ color: C.ref, fontWeight: 700, marginBottom: 3 }}>为什么「广告」「生产者延伸费」在费用表里是 0</div>
+        这两笔钱<b>都花了</b>，只是被装进 <span style={{ fontFamily: "ui-monospace, Menlo, monospace" }}>Facture service</span> 这一张发票里，平台在 API 层只给总额、不给子项，所以归集时整张票进了「平台服务费」。
+        证据：2024-12～2025-06「广告」每月还有独立一笔（€12.84～87.79，运营从后台导出表按 Type 拆的），2025-07 起消失，同月「平台服务费」从 €1.90 跳到 €55.27 —— 就是合并点；2026 年每月都有一笔 €40～363 的服务费大额，量级与广告投放吻合。
+        <div style={{ marginTop: 5 }}>
+          想把广告拆出来看清，唯一办法是后台 <b>Mes finances → payment details</b> 导出（那份 CSV 有 Type 字段），API 拿不到这个颗粒度。费用总额不受影响：整张票都扣了。
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════ 成本台账（亚马逊 / ManoMano 沿用旧视图，2026-12-12 只改 CD） ═══════════
+// 旧原则：所有成本项必须在这里有位置 —— 能归单的归订单级，归不了单的归店铺级，
+// 连归级都做不到的单列「未归级」，绝不并入其他项。缺失的必须显性标出来，因为它直接影响毛利判断。
+function LegacyCostBook({ plat, month }) {
   const [items, setItems] = useState([]);
   const [ord, setOrd] = useState({ n: 0 });
   const [storeCost, setStoreCost] = useState({});
@@ -9196,19 +9372,6 @@ function CostBook() {
 
   return (
     <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
-        <div style={{ fontSize: 15, fontWeight: 700 }}>成本台账</div>
-        <span style={{ fontSize: 11, color: C.faint }}>每一项成本都有归属位置，缺失的显性标出</span>
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
-          <select value={plat} onChange={e => setPlat(e.target.value)}
-            style={{ background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 6, padding: "5px 8px", fontSize: 12 }}>
-            {PLATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
-          <input type="month" value={month} onChange={e => setMonth(e.target.value)}
-            style={{ background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 6, padding: "5px 8px", fontSize: 12 }} />
-        </div>
-      </div>
-
       {err && <div style={{ background: "rgba(192,91,82,.14)", border: `1px solid ${C.drop}`, color: C.ink, borderRadius: 8, padding: "10px 14px", fontSize: 12, marginBottom: 12 }}>{err}</div>}
 
       {/* 缺失警示条 —— 直接影响毛利判断 */}
