@@ -10089,7 +10089,7 @@ function StoreMonthly() {
       // CD 平台额外取订单侧当月数据：贡献毛利(¥) + 已在毛利里扣过的平台费(€) — KK 2026-11-30
       isCD
         ? supabase.from("order_records")
-            .select("order_date,store,gross_profit,commission_amt,fbc_fee,service_fee,eco_tax,refund_amt")
+            .select("order_date,store,gross_profit,commission_amt,fbc_fee,service_fee,eco_tax,refund_amt,value_bucket,refund,refund_saleable,refund_reason,landed_cost,qty")
             .eq("platform", "cdiscount")
             .gte("order_date", offStart).lt("order_date", offEnd)
         : Promise.resolve({ data: [], error: null }),
@@ -10175,12 +10175,13 @@ function StoreMonthly() {
   //   取值栏没扣佣金和 FBC，所以减整块账单正好只扣一次。
   //   退款行：收入已冲销（取值栏不参与），只留货损；未退佣金与 FBC 由账单承担。
   const cdStoreContribution = (store) => cdRowsOf(store).reduce((s, r) => {
-    const rt = rateOf(r);
+    // 订单只加载「当月」→ 直接乘本月汇率 rate（与运维费用同一口径），不再逐行查 fx_rates
+    // （上一版这里写了 rateOf(r) 但本组件没有这个函数，导致月度核算页整页报错，KK 2026-12-12 修）
     if (String(r.refund) === "是") {
       const keep = r.refund_saleable === true || r.refund_reason === "shipping-refused";
       return s - (keep ? 0 : Number(r.landed_cost || 0) * Number(r.qty || 1));
     }
-    return s + Number(r.value_bucket || 0) * rt - Number(r.landed_cost || 0) * Number(r.qty || 1);
+    return s + Number(r.value_bucket || 0) * rate - Number(r.landed_cost || 0) * Number(r.qty || 1);
   }, 0);
   const cdBillEur = (store) => opsRows.filter(r => r.store === store).reduce((s, r) => s + Number(r.amount || 0), 0);
   const cdOpsFee = (store) => cdBillEur(store) * rate;
@@ -10451,7 +10452,7 @@ function StoreMonthly() {
                       const n = cdRowsOf(st).length;
                       return (
                         <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 700, color: !ok ? C.faint : (v >= 0 ? C.ink : "#b8433a") }}
-                          title="= 明细页「取值栏 × 汇率 − 到仓价」逐单合计；取值栏 = 总价 − VAT − 环保金 − 处理费，故意不扣佣金与 FBC（它们在下面②的账单里整块扣，这里再扣就重复）">
+                          title="= Σ(取值栏 × 当月汇率 − 到仓价)；退款行取值栏不计（收入已冲销），只扣货损，标了「可售」或拒收则为 0。取值栏 = 总价 − VAT − 环保金 − 处理费，故意不扣佣金与 FBC（它们在下面②的账单里整块扣，这里再扣就重复）">
                           {ok ? v.toFixed(2) : "—"}
                           {ok && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>{n} 单 · 取值栏−到仓</div>}
                         </div>
