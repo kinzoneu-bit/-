@@ -7749,6 +7749,7 @@ function Purchase() {
       return alert(`这次要分出去 ${total} 件，但只剩 ${left} 件未分配`
         + `（采购 ${d.poQty || 0} 件，已分配 ${d.usedQty || 0} 件）。`);
     }
+    const po = (rows || []).find(r => r.id === d.purchase_id) || {};
     askPwd(async () => {
       const { error } = await supabase.from("purchase_batches").insert(use.map(x => ({
         purchase_id: d.purchase_id,
@@ -7760,10 +7761,35 @@ function Purchase() {
         tracking_no: x.tracking_no || null,
       })));
       if (error) throw error;
+      // 同步生成发货记录 (KK 2026-12-12)：同一批次号被多张采购单填到 → 发货记录页按 ship_batch
+      // 自动合并成「一张发货单」(批次头共用发货日/仓库/物流，下面挂各 SKU 明细行)，不用再手工录一遍。
+      // 去重: 同一采购单 + 同一批次号已存在于 shipments 的跳过，避免重复提交写两行。
+      const withBatch = use.filter(x => String(x.ship_batch || "").trim());
+      let made = 0;
+      if (withBatch.length) {
+        const { data: old } = await supabase.from("shipments").select("ship_batch").eq("purchase_id", d.purchase_id);
+        const have = new Set((old || []).map(x => String(x.ship_batch || "")));
+        const pay = withBatch.filter(x => !have.has(String(x.ship_batch).trim())).map(x => ({
+          store: x.store || null, platform: x.platform || "amazon",
+          ship_date: x.ship_date || null, ship_batch: String(x.ship_batch).trim(),
+          product_name: po.product_name || null, asin: po.asin || null,
+          qty: x.qty,
+          purchase_price: po.unit_price != null ? Number(po.unit_price) : null,
+          goods_value: po.unit_price != null ? Number((x.qty * Number(po.unit_price)).toFixed(2)) : null,
+          last_mile_no: x.tracking_no || null,
+          purchase_id: d.purchase_id,
+        }));
+        if (pay.length) {
+          const sr = await supabase.from("shipments").insert(pay);
+          if (sr.error) alert("批次已保存，但发货记录没生成: " + sr.error.message + "\n请到「发货记录」页手工补录。");
+          else made = pay.length;
+        }
+      }
       setBatDraft(null);
       const { data } = await supabase.from("purchase_batches").select("*").eq("purchase_id", d.purchase_id).order("ship_date");
       setBats(p => ({ ...p, [d.purchase_id]: data || [] }));
       await load();
+      if (made) setTimeout(() => alert(`已同步生成 ${made} 行发货记录。\n同一批次号的多个 SKU，会在「发货记录」里自动并成一张发货单。`), 100);
     }, `录入 ${use.length} 条发货批次`);
   };
   const delPay = (pid, id) => {
@@ -7779,11 +7805,23 @@ function Purchase() {
   const delBat = (pid, id) => {
     if (!confirm("删除这个发货批次关联？")) return;
     askPwd(async () => {
+      const { data: bRow } = await supabase.from("purchase_batches").select("*").eq("id", id).limit(1);
+      const b = bRow && bRow[0] ? bRow[0] : null;
       const { error } = await supabase.from("purchase_batches").delete().eq("id", id);
       if (error) throw error;
       const { data } = await supabase.from("purchase_batches").select("*").eq("purchase_id", pid).order("ship_date");
       setBats(p => ({ ...p, [pid]: data || [] }));
       await load();
+      // 发货记录里同批次的行不自动删（可能已复核、已进财务口径）—— 只提示，避免误删
+      if (b && b.ship_batch) {
+        const { data: sh } = await supabase.from("shipments")
+          .select("id,review_status,reviewed_by").eq("purchase_id", pid).eq("ship_batch", b.ship_batch);
+        const n = (sh || []).length;
+        if (n) {
+          const locked = (sh || []).filter(x => x.review_status || x.reviewed_by).length;
+          setTimeout(() => alert(`已删除分配记录。\n\n但「发货记录」里还有 ${n} 行同批次（${b.ship_batch}）${locked ? `，其中 ${locked} 行已复核` : ""}。\n如需一起删掉，请到「发货记录」页处理。`), 100);
+        }
+      }
     }, "删除批次关联");
   };
 
