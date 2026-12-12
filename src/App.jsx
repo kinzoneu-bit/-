@@ -5795,7 +5795,34 @@ function OrderRecords() {
     ...(view.some(isAmz) ? [{ k: "promo_amt", l: "促销券", w: 66, t: "eur", tip: "促销/券抵扣 — 取 Promotion.PromotionAmount；未回写前显示 —" }] : []),
     ...(view.some(isAmz) ? [{ k: "shipping_chargeback", l: "运费返点", w: 66, t: "eur", tip: "运费返点 — 取 ItemFee.ShippingChargeback；未回写前显示 —" }] : []),
   ];
-  const OC = [
+  // CD 订单表：财务列全部平铺（不进折叠组），顺序按 KK 2026-12-12 定稿
+  // 数量 → 总价 → VAT → 环保金 → 处理费 → 取值栏 → 佣金 → FBC配送费 → 到手价 → 到手¥ → 到仓价¥ → 毛利¥ → 毛利率
+  const OC_CD = [
+    { k: "idx", l: "序号", w: 38 },
+    { k: "order_date", l: "日期", w: 76 },
+    { k: "order_no", l: "订单号", w: "minmax(110px, .8fr)" },
+    { k: "region", l: "地区", w: 42 },
+    { k: "product", l: "产品", w: "minmax(114px, 1.4fr)" },
+    { k: "qty", l: "数量", w: 46 },
+    { k: "revenue_ttc", l: "总价", w: 84, t: "eur", tip: "客户实付总价（含税）= 商品 + 买家运费 + 处理费" },
+    { k: "vat_amount", l: "VAT", w: 76, t: "eur", tip: "按接口给的税率严格算：商品×r₀/(100+r₀) + 运费×r₁/(100+r₁)。平台代缴，不进我们账" },
+    { k: "eco_tax", l: "环保金", w: 76, t: "eur", tip: "Eco-participation（订单接口 EcoTax 真值）。只有部分品类有；与账单「生产者延伸费」是两笔不同费用" },
+    { k: "service_fee", l: "处理费", w: 76, t: "eur", tip: "Frais de traitement，买家在成交价之外另付。平台又以 interetBca 等额扣回，净额 0 —— 只在「取值栏」里剥掉这一次" },
+    { k: "value_bucket", l: "取值栏", w: 88, t: "eur", hl: true, tip: "总价 − VAT − 环保金 − 处理费。店铺层只拿这一栏去减运维费用；佣金与 FBC 不在这里扣（账单里已扣，再扣就重复）" },
+    { k: "commission_amt", l: "佣金", w: 76, t: "eur", tip: "平台行级佣金真值（纯商品佣金，不含 interetBca 处理费）" },
+    { k: "fbc_fee", l: "FBC配送费", w: 82, t: "eur", tip: "平台 FBC 出库配送费（成本，按库存标准费预估）。不是买家付的运费——买家运费已含在「总价」里，是我们的收入" },
+    { k: "net_revenue", l: "到手价", w: 80, t: "eur", tip: "取值栏 − 佣金 − FBC配送费，与平台账务流水实际打款逐单对齐" },
+    { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手价 × 该行汇率快照" },
+    { k: "landed_cost", l: "到仓价¥", w: 84, t: "money", tip: "法国仓到仓价（第二段：货款+国内运费+税费+头程+关税+保险）" },
+    { k: "gross_profit", l: "毛利¥", w: 84, t: "money", hl: true },
+    { k: "gross_margin", l: "毛利率", w: 58, t: "pct", tip: "毛利¥ ÷ 总价¥" },
+    { k: "refund", l: "退货", w: 60, tip: "该单是否退货/退款：云端每日读平台订单状态自动标记" },
+    { k: "refund_saleable", l: "是否可售", w: 76, tip: "退回的货能不能再卖：可售=货值冲回，不可售=全损，待核实=运营还没标" },
+    { k: "commission_return", l: "佣金返还", w: 76, t: "eur", tip: "退款时平台退还的佣金（账务流水 creditOnCommission 真值）。未结算显示「待定」，不估算" },
+    { k: "commission_lost", l: "未退佣金", w: 76, t: "eur", tip: "佣金 − 返还 = 退货真正的佣金损失" },
+  ];
+  const isCdView = view.some(r => (r.platform || "amazon") === "cdiscount");
+  const OC = isCdView ? OC_CD : [
     // 列宽按「统计行合计值」定：合计最大 ¥134,454.79 / €31,974.62，窄了就会数字互相压到一起 (KK 2026-11-26)
     { k: "idx", l: "序号", w: 38 },
     { k: "order_date", l: "日期", w: 76 },
@@ -5837,7 +5864,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "eco_tax", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "value_bucket", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "eco_tax", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -6019,7 +6046,8 @@ function OrderRecords() {
   // 退款费用条只有亚马逊视图才有
   const showRefFeeBar = loaded && view.length > 0 && view.some(isAmz);
   // 财务明细条所有平台都有（VAT / 去税收入 / 佣金 CD、Mano 也有）—— 有条子就从表格限高里扣高度
-  const showToggleBar = loaded && view.length > 0;
+  // CD 的财务列已全部平铺（不进折叠组），所以这组折叠开关对 CD 隐藏 — KK 2026-12-12
+  const showToggleBar = loaded && view.length > 0 && !isCdView;
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
@@ -9957,12 +9985,15 @@ function StoreMonthly() {
     { k: "净利润", type: "net" },
   ];
   // CD（Cdiscount）科目表 —— 二段直减口径（KK 2026-12-12 定版，取消原来的「平台费用差额」轧差行）
-  //   ① 订单预计毛利 = Σ order_records.gross_profit = 明细页「到手¥ − 到仓成本¥」；明细里的佣金/FBC/环保等细分列只做展示，核算不再逐项参与
-  //   ② 店铺运维费用 = 当月「运维费用」Tab 该店全部类目合计(€) × 汇率 —— 整块直接扣，不再做「账单 − 订单已扣」轧差
+  //   ① 取值栏 − 到仓成本 = Σ(明细页「取值栏」×汇率 − 到仓价¥)；退款行收入冲销，只留货损
+  //      「取值栏」= 总价 − VAT − 环保金 − 处理费，故意【不扣佣金与 FBC】——
+  //      因为 ② 的运维费用账单里已经含了佣金和 FBC，若 ① 先扣一遍就会双扣（2026 年重复约 €8,700）
+  //   ② 店铺运维费用 = 当月「运维费用」Tab 该店【全部类目】合计(€) × 汇率 —— 佣金/FBC/仓储/广告/订阅…
+  //      一次性整块扣完，不挑科目、不再做「账单 − 订单已扣」轧差
   //   ③ 店铺其他费用 = store_other_expense 按店合计（照例拉进来）
   //   店铺利润 = ① − ② − ③ ；净利润 = 店铺利润 − 人工 − 场地（办公室费用是公司级，只在 amz 扣一次，这里不扣）
   const ROWS_CD = [
-    { k: "收入", l: "订单预计毛利", type: "gp" },
+    { k: "收入", l: "取值栏 − 到仓成本", type: "gp" },
     { k: "店铺运维费用", type: "cdops" },
     { k: "店铺其他费用", type: "storeother" },
     { k: "店铺利润", type: "calc" },
@@ -10128,6 +10159,19 @@ function StoreMonthly() {
   //   ② 店铺运维费用 = 当月运维费用该店全部类目(€) × 汇率，整块直接扣
   const cdRowsOf = (store) => cdOrders.filter(r => (r.store || "梦想") === store);
   const cdGrossProfit = (store) => cdRowsOf(store).reduce((s, r) => s + Number(r.gross_profit || 0), 0);
+  // 店铺层取数（KK 2026-12-12 定）：只拿「取值栏」去减运维费用，不用订单毛利
+  //   为什么不能直接用毛利：毛利 = 取值栏 − 佣金 − FBC，若再减整块账单（账单里已含佣金与 FBC），
+  //   佣金和 FBC 就被扣了两次（2026 年重复约 €8,700）。
+  //   取值栏没扣佣金和 FBC，所以减整块账单正好只扣一次。
+  //   退款行：收入已冲销（取值栏不参与），只留货损；未退佣金与 FBC 由账单承担。
+  const cdStoreContribution = (store) => cdRowsOf(store).reduce((s, r) => {
+    const rt = rateOf(r);
+    if (String(r.refund) === "是") {
+      const keep = r.refund_saleable === true || r.refund_reason === "shipping-refused";
+      return s - (keep ? 0 : Number(r.landed_cost || 0) * Number(r.qty || 1));
+    }
+    return s + Number(r.value_bucket || 0) * rt - Number(r.landed_cost || 0) * Number(r.qty || 1);
+  }, 0);
   const cdBillEur = (store) => opsRows.filter(r => r.store === store).reduce((s, r) => s + Number(r.amount || 0), 0);
   const cdOpsFee = (store) => cdBillEur(store) * rate;
   const cdHasOrders = (store) => cdRowsOf(store).length > 0;
@@ -10146,7 +10190,7 @@ function StoreMonthly() {
     return [...OPS_CATS_CD.filter(c => set.has(c)), ...[...set].filter(c => !OPS_CATS_CD.includes(c))];
   })();
   const shopProfit = (store) => (isCD
-    ? cdGrossProfit(store) - cdOpsFee(store) - storeOtherTotal(store)
+    ? cdStoreContribution(store) - cdOpsFee(store) - storeOtherTotal(store)
     : manNum(store, "收入") - opsCost(store) - storeOtherTotal(store));
   // 办公室费用是公司级 → 只在 amz 平台扣一次；CD / Mano 的净利润 = 店铺利润 − 人工 − 场地（KK 2026-11-30）
   const netOf = (store) => {
@@ -10390,16 +10434,16 @@ function StoreMonthly() {
                       const v = opsCost(st);
                       return <div key={st} style={{ ...td, padding: "12px 10px", color: v ? C.ink : C.faint, fontWeight: v ? 600 : 400 }}>{v ? v.toFixed(2) : "—"}</div>;
                     }
-                    // ① CD 订单预计毛利 = 明细页「到手¥ − 到仓成本¥」合计（订单侧自动，只读）— KK 2026-12-12
+                    // ① CD 取值栏 − 到仓成本（订单侧自动，只读）— KK 2026-12-12
                     if (row.type === "gp") {
                       const ok = cdHasOrders(st);
-                      const v = cdGrossProfit(st);
+                      const v = cdStoreContribution(st);
                       const n = cdRowsOf(st).length;
                       return (
                         <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 700, color: !ok ? C.faint : (v >= 0 ? C.ink : "#b8433a") }}
-                          title="= 订单明细页「到手¥ − 到仓成本¥」逐单合计；佣金/FBC/环保等细分列只展示，核算不再逐项参与">
+                          title="= 明细页「取值栏 × 汇率 − 到仓价」逐单合计；取值栏 = 总价 − VAT − 环保金 − 处理费，故意不扣佣金与 FBC（它们在下面②的账单里整块扣，这里再扣就重复）">
                           {ok ? v.toFixed(2) : "—"}
-                          {ok && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>{n} 单 · 到手−到仓</div>}
+                          {ok && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>{n} 单 · 取值栏−到仓</div>}
                         </div>
                       );
                     }
@@ -10410,7 +10454,7 @@ function StoreMonthly() {
                       const v = -cdOpsFee(st);            // 负数 = 从利润里减
                       return (
                         <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 600, color: !has ? C.faint : "#b8433a" }}
-                          title={`当月运维费用全部类目合计 €${bill.toFixed(2)} × 汇率 ${rate} = ¥${cdOpsFee(st).toFixed(2)}；整块直接扣，不再做轧差`}>
+                          title={`当月运维费用全部类目合计 €${bill.toFixed(2)} × 汇率 ${rate} = ¥${cdOpsFee(st).toFixed(2)}；佣金/FBC配送费/仓储/广告/订阅等全部类目一次整块扣完，不挑科目、不做轧差`}>
                           {has ? v.toFixed(2) : "—"}
                           {has && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>账单 €{bill.toFixed(2)} × {rate}</div>}
                         </div>
