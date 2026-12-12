@@ -5897,6 +5897,8 @@ function OrderRecords() {
   };
   // 有退款的行：整行红底 + 左侧红条凸显（KK 2026-11-25）
   const isRefund = (r) => String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
+  // CD 行判定（订单表里按行区分平台，取 value_bucket 归零只对 CD 生效）— KK 2026-12-12
+  const isCdRow = (r) => (r.platform || "amazon") === "cdiscount";
   // 拒收单独细分出来（KK 2026-11-26）：拒收 = 只损运费，用琥珀色与「卖家退款全损」的红区分
   const isRefused = (r) => isRefund(r) && r.refund_reason === "shipping-refused";
   const refTone = (r) => isRefused(r)
@@ -5978,6 +5980,9 @@ function OrderRecords() {
     if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
     if (isMano(r) && c.k === "converted") return money(convOf(r));
     if (isMano(r) && c.k === "gross_profit") { const g = gpOf(r); return g === null ? "—" : money(g); }
+    // 取值栏（只 CD）：退款单收入已全额冲销 → 一律显示 0，原值只留在 tooltip / 数据层
+    // 目的：让「取值栏 = 这单实际能落店铺的收入」这一语义唯一，汇总时即使忘排除退款行也不会凭空多算收入 (KK 2026-12-12)
+    if (c.k === "value_bucket" && isCdRow(r) && isRefund(r)) return "0";
     // 退款成本构成（CD）：佣金返还 / 未退佣金 — KK 2026-12-12
     if (c.k === "commission_return") {
       if (!isRefund(r)) return "—";
@@ -6253,7 +6258,10 @@ function OrderRecords() {
                 color: C.ink,
               }}>
                 {OC.map(c => (
-                  <div key={c.k} title={c.k === "refund" ? refundTitle(r) : (cellOf(c, r, i) === "—" ? "" : String(cellOf(c, r, i)))}
+                  <div key={c.k} title={c.k === "refund" ? refundTitle(r)
+                    : (c.k === "value_bucket" && isCdRow(r) && rRef)
+                      ? `已全额退款冲销，本栏不计收入（显示 0）｜原取值 ${eur(r.value_bucket)}，原始金额见「总价」列`
+                      : (cellOf(c, r, i) === "—" ? "" : String(cellOf(c, r, i)))}
                     style={{
                       padding: "8px 6px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                       borderRight: `1px solid ${C.line}`,
@@ -6263,11 +6271,13 @@ function OrderRecords() {
                       fontWeight: (negGp && isGpCol(c)) ? 700 : (rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400)),
                       background: (c.k === "gross_profit" && negGp) ? C.refBg : undefined,
                       color: (negGp && c.k === "gross_profit") || (negGm && c.k === "gross_margin") ? C.ref
+                        : (c.k === "value_bucket" && isCdRow(r) && rRef) ? C.faint
                         : c.hl ? (rRef ? C.ref : C.brand)
                         : c.k === "idx" ? C.faint
                         : c.k === "refund" ? (rRef ? C.ref : C.faint)
                         : c.k === "refund_saleable" ? (!rRef ? C.faint : r.refund_saleable === true ? C.brand : r.refund_saleable === false ? C.ref : C.watch)
-                        : C.ink,
+                        // 退款行整体灰化：这单已作废，别让人把它当有效收入读 (KK 2026-12-12)
+                        : rRef ? C.sub : C.ink,
                     }}>
                     {cellOf(c, r, i)}
                   </div>
