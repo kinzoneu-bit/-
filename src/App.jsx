@@ -8979,7 +8979,8 @@ const OPS_CD_HINT = {
   "平台月费/服务费": "Abonnement",
   "平台佣金": "Commission produit − Avoir de commission",
   "平台服务费": "Facture service + Frais de gestion + Facilités − Remboursement service",
-  "配送履约费": "expédition + frais de port + prestation − 返还",
+  // FFM 账单只有「Expéditions et retours」一栏，发货出库与退货处理混计、平台不拆分 (KK 2026-12-12 定: 不拆)
+  "配送履约费": "expédition + frais de port + prestation − 返还（含 FBC 出库与退货处理，平台不拆分）",
   "仓储": "Facture logistique stockage",
   "广告": "Facture service (Sponsored Products / Premium Ads)",
   "生产者延伸费": "Facture service (D3E / Eco Emballage)",
