@@ -5812,16 +5812,17 @@ function OrderRecords() {
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     // VAT → 运费返点 这一整段财务明细收成一组，默认隐藏，展开后接在「售价」之后 (KK 2026-12-11)
     ...(showFeeDetail ? OC_FEE_DETAIL : []),
-    // FBC 运费仅 Cdiscount 有（亚马逊/ManoMano 无此项）— KK 2026-11-26
+    // FBC 配送费仅 Cdiscount 有：平台替我们发货收的出库配送费，与买家运费是两回事 — KK 2026-12-12 改名
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
-      ? [{ k: "fbc_fee", l: "FBC运费", w: 72, t: "eur" }]   // 带「≈」预估标记要留宽
+      ? [{ k: "fbc_fee", l: "FBC配送费", w: 78, t: "eur", tip: "平台 FBC 出库配送费（成本）。不是买家付的运费——买家运费在「售价」里，是我们收到的收入" }]
       : []),
     // 环保金列已在上方「费用明细」折叠组 (OC_FEE_DETAIL) 里按平台显示 — KK 2026-12-12 补回 CD
-    // 退货处理费：客户退货入仓时才发生，月底账单回填 — KK 2026-12-02
+    // 退款成本构成（CD）：佣金返还 / 未退佣金。退货处理费走店铺运维费用，不再进订单层 — KK 2026-12-12
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
-      ? [{ k: "return_fee", l: "退货处理费", w: 78, t: "eur", tip: "退货入仓时平台收取，月底账单回填；未退货为 —" }]
+      ? [{ k: "commission_return", l: "佣金返还", w: 76, t: "eur", tip: "退款时平台退还的佣金（账务流水 creditOnCommission 真值）。未结算的退款单显示「待定」，不估算" },
+         { k: "commission_lost", l: "未退佣金", w: 76, t: "eur", tip: "未退佣金 = 佣金 − 返还，这是退货真正的损失项之一" }]
       : []),
-    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "ManoMano = 去税收入 − 卖家券 − 佣金 − 环保金（平台扣费链算到底）；亚马逊=售价−VAT−佣金−处理费−数字服务费；CD 取平台回传" },
+    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "ManoMano = 去税收入 − 卖家券 − 佣金 − 环保金（平台扣费链算到底）；亚马逊=售价−VAT−佣金−处理费−数字服务费；CD = 去税收入 − 佣金 − 环保金 − FBC配送费（与平台实际打款逐单对齐，处理费净额为 0 不参与）" },
     { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
     ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
@@ -5916,9 +5917,10 @@ function OrderRecords() {
             : `待核实：货已出仓、可售性未定，暂按 ${rq} 件计损`;
       return `${head.join(" · ")} · ${rule}`;
     }
-    const rule = (isRefused(r) || !refShipped(r)) ? (isRefused(r) ? "拒收口径：只损运费（处理费+FBC配送费），货值不计损" : "未出仓口径：只损费用，货值不计损")
-      : (r.refund_saleable === true ? "已核实可售，货值损失已冲回"
-        : "卖家退款口径：暂计全损（到仓价×件数 + 处理费 + FBC配送费）");
+    const lostEur = (r.commission_lost === null || r.commission_lost === undefined) ? null : Number(r.commission_lost);
+    const rule = (isRefused(r) || !refShipped(r)) ? (isRefused(r) ? "拒收口径：只损未退佣金 + FBC配送费，货值不计损" : "未出仓口径：只损费用，货值不计损")
+      : (r.refund_saleable === true ? "已核实可售：货值损失已冲回，只损未退佣金 + FBC配送费"
+        : `卖家退款口径：暂计全损（到仓价×件数 + 未退佣金${lostEur === null ? "（待定，按佣金全额）" : " " + eur(lostEur)} + FBC配送费）`);
     const loss = Number(r.refund_loss || 0) !== 0 ? "｜净损失 " + money(Math.abs(Number(r.refund_loss))) : "";
     return `${rs} · ${rule}${loss}`;
   };
@@ -5949,6 +5951,15 @@ function OrderRecords() {
     if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
     if (isMano(r) && c.k === "converted") return money(convOf(r));
     if (isMano(r) && c.k === "gross_profit") { const g = gpOf(r); return g === null ? "—" : money(g); }
+    // 退款成本构成（CD）：佣金返还 / 未退佣金 — KK 2026-12-12
+    if (c.k === "commission_return") {
+      if (!isRefund(r)) return "—";
+      return (r.commission_return === null || r.commission_return === undefined) ? "待定" : eur(r.commission_return);
+    }
+    if (c.k === "commission_lost") {
+      if (!isRefund(r)) return "—";
+      return (r.commission_lost === null || r.commission_lost === undefined) ? "待定" : eur(r.commission_lost);
+    }
     // 毛利率：CD / Mano 走 gmOf（含税分母）；亚马逊走 amzGmOf（分母固定售价×汇率快照）
     if (c.k === "gross_margin") {
       const m = gmOf(r);
@@ -6248,10 +6259,13 @@ function OrderRecords() {
         // 汇率取订单所属月份的 fx_rates，取不到才退回 7.2（KK 2026-11-30）
         const rateOf = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
         const calcLoss = (r, saleable) => {
-          const fee = (Number(r.service_fee || 0) + Number(r.fbc_fee || 0)) * rateOf(r);
-          // 拒收 / 未出仓：只损运费，货值不计损（KK 2026-11-26）
+          // 未退佣金优先用平台账务真值（commission_lost）；未结算的按佣金全额保守计 — KK 2026-12-12
+          const lost = (r.commission_lost === null || r.commission_lost === undefined)
+            ? Number(r.commission_amt || 0) : Number(r.commission_lost);
+          const fee = (lost + Number(r.fbc_fee || 0)) * rateOf(r);
+          // 拒收 / 未出仓：只损运费类，货值不计损（KK 2026-11-26）
           if (r.refund_reason === "shipping-refused" || !refShipped(r)) return -Number(fee.toFixed(2));
-          // 卖家退款：默认全损 = 到仓价 × 件数 + 费用；只有标了「可售」才把货值冲回
+          // 卖家退款：默认全损 = 到仓价 × 件数 + 未退佣金 + FBC配送费；标了「可售」才把货值冲回
           const cost = saleable ? 0 : Number(r.landed_cost || 0) * Number(r.qty || 1);
           return -Number((cost + fee).toFixed(2));
         };
@@ -6274,8 +6288,8 @@ function OrderRecords() {
               <div style={{ padding: "15px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "center", gap: 12 }}>
                 <div style={{ fontSize: 14, fontWeight: 700 }}>退款核实</div>
                 <span style={{ fontSize: 11, color: C.faint, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                  title="卖家退款默认全损（货值×件数＋费用），标「可售」才冲回货值；拒收与未出仓只损费用，与可售无关">
-                  卖家退款默认<b style={{ color: C.ref }}>全损</b>（货值×件数＋费用），标「可售」才冲回货值；<b style={{ color: C.watch }}>拒收只损运费</b>，与可售无关
+                  title="卖家退款默认全损（到仓价×件数 + 未退佣金 + FBC配送费），标「可售」才冲回货值；拒收与未出仓只损费用类，与可售无关">
+                  卖家退款默认<b style={{ color: C.ref }}>全损</b>（到仓价×件数＋未退佣金＋FBC配送费），标「可售」才冲回货值；<b style={{ color: C.watch }}>拒收只损费用类</b>，与可售无关
                 </span>
                 <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
                   <div style={{ display: "flex", gap: 4 }}>
@@ -6356,7 +6370,28 @@ function OrderRecords() {
                       const v = stateOf(r);
                       const { error } = await supabase.from("order_records")
                         .update({ refund_saleable: v, refund_loss: calcLoss(r, v === true) }).eq("id", r.id);
-                      if (error) fail++; else ok++;
+                      if (error) { fail++; continue; }
+                      ok++;
+                      // 库存联动（KK 2026-12-12）：标「可售」→ 货回仓可再卖，库存加回件数；
+                      //   改回不可售/待定 → 撤回。qty_return_restock 是「已核实可售、平台还没转可用」的件数，
+                      //   每日库存同步按 available + restock 计算，不会被平台值覆盖掉 — KK 2026-12-12
+                      if ((r.platform || "") === "cdiscount" && r.plat_sku) {
+                        const q = Number(r.qty || 1);
+                        const delta = ((v === true ? 1 : 0) - (r.refund_saleable === true ? 1 : 0)) * q;
+                        if (delta !== 0) {
+                          const { data: inv } = await supabase.from("inventory")
+                            .select("id,stock_qty,listed_qty,qty_return_restock")
+                            .eq("platform", "cdiscount").eq("sku", r.plat_sku).limit(1);
+                          if (inv && inv.length) {
+                            const row = inv[0];
+                            await supabase.from("inventory").update({
+                              qty_return_restock: Math.max(Number(row.qty_return_restock || 0) + delta, 0),
+                              stock_qty: Math.max(Number(row.stock_qty || 0) + delta, 0),
+                              stock_updated_at: new Date().toISOString(),
+                            }).eq("id", row.id);
+                          }
+                        }
+                      }
                     }
                     setRefSaving(false); setShowRefAudit(false); loadRows();
                     if (fail) alert(`已保存 ${ok} 条，失败 ${fail} 条` + (ok === 0 ? "\n\n保存失败通常是账号无此权限，请联系 KK 确认账号角色。" : ""));
@@ -7764,7 +7799,13 @@ function Purchase() {
       // 同步生成发货记录 (KK 2026-12-12)：同一批次号被多张采购单填到 → 发货记录页按 ship_batch
       // 自动合并成「一张发货单」(批次头共用发货日/仓库/物流，下面挂各 SKU 明细行)，不用再手工录一遍。
       // 去重: 同一采购单 + 同一批次号已存在于 shipments 的跳过，避免重复提交写两行。
+      // 采购价带「折合单价」= 采购总额 ÷ 采购数量（货款 + 国内运费 + 税费平摊），即「第一段到仓价」
+      //   KK 2026-12-12：发货记录里的采购价必须是采购的到仓价，不是裸货款单价；
+      //   到目标国的头程/关税/保险在后面「发货记录」页录，第二段成本在此基础上叠加。
       const withBatch = use.filter(x => String(x.ship_batch || "").trim());
+      const poUnitCost = po.unit_cost != null && po.unit_cost !== ""
+        ? Number(po.unit_cost)
+        : (po.unit_price != null ? Number(po.unit_price) : null);
       let made = 0;
       if (withBatch.length) {
         const { data: old } = await supabase.from("shipments").select("ship_batch").eq("purchase_id", d.purchase_id);
@@ -7774,8 +7815,8 @@ function Purchase() {
           ship_date: x.ship_date || null, ship_batch: String(x.ship_batch).trim(),
           product_name: po.product_name || null, asin: po.asin || null,
           qty: x.qty,
-          purchase_price: po.unit_price != null ? Number(po.unit_price) : null,
-          goods_value: po.unit_price != null ? Number((x.qty * Number(po.unit_price)).toFixed(2)) : null,
+          purchase_price: poUnitCost,
+          goods_value: poUnitCost != null ? Number((x.qty * poUnitCost).toFixed(2)) : null,
           last_mile_no: x.tracking_no || null,
           purchase_id: d.purchase_id,
         }));
