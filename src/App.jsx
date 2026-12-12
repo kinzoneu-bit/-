@@ -9004,15 +9004,15 @@ const OPS_CATS_CD = [
 const OPS_CD_ORDER_CATS = ["平台佣金", "配送履约费", "生产者延伸费"];
 // 类目 → 原始账单科目组成（页面上做副标题，方便跟结算单逐行核对）
 const OPS_CD_HINT = {
-  "平台月费/服务费": "Abonnement",
-  "平台佣金": "Commission produit − Avoir de commission",
-  "平台服务费": "Facture service + Frais de gestion + Facilités − Remboursement service",
+  "平台月费/服务费": "店铺订阅月租，按月固定扣",
+  "平台佣金": "成交佣金 − 退款返还的佣金",
+  "平台服务费": "账户管理费 + 便利服务费 − 返还",
   // FFM 账单只有「Expéditions et retours」一栏，发货出库与退货处理混计、平台不拆分 (KK 2026-12-12 定: 不拆)
-  "配送履约费": "expédition + frais de port + prestation − 返还（含 FBC 出库与退货处理，平台不拆分）",
-  "仓储": "Facture logistique stockage",
-  "广告": "Facture service (Sponsored Products / Premium Ads)",
-  "生产者延伸费": "Facture service (D3E / Eco Emballage)",
-  "其他平台费用(兜底)": "未归集的其他扣款",
+  "配送履约费": "FBC 出库配送 + 退货处理（平台合并一栏，不拆分）",
+  "仓储": "FBC 仓储保管费",
+  "广告": "站内广告推广费",
+  "生产者延伸费": "包装与电子废弃物环保费（D3E / Eco Emballage）",
+  "其他平台费用(兜底)": "以上归不进去的零星扣款（如物流操作费）",
 };
 // 店铺口径常量 (OPS_FIXED_STORES / SHARE_GROUP / ALL_STORES / ROLE_STORES) 已提到文件顶部统一定义
 const OPS_SITE_CATS = OPS_CATS.filter(c => OPS_MONTHLY_CATS[c] === undefined);
