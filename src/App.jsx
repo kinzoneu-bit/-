@@ -11295,6 +11295,7 @@ function Shelf() {
     }
     return null;
   };
+  const [plat, setPlat] = useState("amz");     // 平台: amz / manomano / cd (KK 2026-12-13)
   const [openB, setOpenB] = useState({});      // 展开的品牌
   const [openG, setOpenG] = useState({});      // 展开的大类, key = brand|groupIdx
   const [openC, setOpenC] = useState({});      // 展开的类目, key = brand|groupIdx|catIdx
@@ -11597,7 +11598,27 @@ function Shelf() {
       </div>
       </>)}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {/* 平台切换 (KK 2026-12-13): 亚马逊 / ManoMano / Cdiscount */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 12, color: C.sub }}>平台</span>
+        <select value={plat} onChange={(e) => setPlat(e.target.value)}
+          style={{ padding: "7px 10px", background: C.panel, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 13, outline: "none", minWidth: 160, cursor: "pointer" }}>
+          <option value="amz">amazon 亚马逊</option>
+          <option value="manomano">manomano</option>
+          <option value="cd">cd Cdiscount</option>
+        </select>
+        {plat === "cd" && <span style={{ fontSize: 11, color: C.faint }}>CD 类目树待接入（先看发货/库存口径，类目后补）</span>}
+      </div>
+
+      {plat === "manomano" && <ManoShelf />}
+      {plat === "cd" && (
+        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "26px 18px", textAlign: "center", color: C.sub, fontSize: 13 }}>
+          Cdiscount 类目树还没接（CD 侧目前只接了订单 / 库存 / 费用）。<br />
+          <span style={{ fontSize: 11, color: C.faint }}>要接的话下一步去 CD 开放平台拉类目表，同样结构导进来。</span>
+        </div>
+      )}
+
+      <div style={{ display: plat === "amz" ? "flex" : "none", flexDirection: "column", gap: 10 }}>
         {brands.map(b => {
           const info = BRAND_SHELF[b];
           const n = countCats(info.groups);
@@ -11931,6 +11952,91 @@ function Shelf() {
         onAddProduct={(catId) => setAddProd({ catId })}
         onEditProduct={(p) => setEdit({ type: "product", table: "products", id: p.id, st: p.st, label: p.name, leafId: sideCat && sideCat.id })}
       />
+    </div>
+  );
+}
+
+// ---------------- ManoMano 官方类目树 (KK 2026-12-13) ----------------
+// 数据源: public/mm_cats.json ← partnersapi /api/v1/products/categories
+// 显示: 官方法语（中文）; 只有 finalNode=true 的末级类目能挂 offer
+function ManoShelf() {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [open, setOpen] = useState({});
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await fetch("/mm_cats.json");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        setData(await r.json());
+      } catch (e) { console.error("mm_cats load err:", e); setErr(String(e)); }
+    })();
+  }, []);
+
+  // 每个节点下的末级类目数
+  const counts = useMemo(() => {
+    const m = new Map();
+    const walk = (n) => {
+      let c = n.f ? 1 : 0;
+      (n.c || []).forEach(k => { c += walk(k); });
+      m.set(n.i, c);
+      return c;
+    };
+    if (data) (data.tree || []).forEach(walk);
+    return m;
+  }, [data]);
+
+  const kw = q.trim().toLowerCase();
+  const view = useMemo(() => {
+    if (!data) return [];
+    if (!kw) return data.tree;
+    const hit = (n) => (n.n || "").toLowerCase().includes(kw) || (n.z || "").includes(kw) || String(n.i) === kw;
+    const filt = (list) => list.map(n => {
+      const kids = n.c ? filt(n.c) : [];
+      if (hit(n) || kids.length) return { ...n, c: kids, _openIfMatch: true };
+      return null;
+    }).filter(Boolean);
+    return filt(data.tree);
+  }, [data, kw]);
+
+  const row = (n, depth) => {
+    const kids = n.c || [];
+    const isOpen = kw ? true : !!open[n.i];
+    return (
+      <div key={n.i}>
+        <div onClick={() => kids.length && setOpen(s => ({ ...s, [n.i]: !s[n.i] }))}
+          style={{ display: "flex", alignItems: "center", gap: 8, padding: `8px 16px 8px ${16 + depth * 18}px`, cursor: kids.length ? "pointer" : "default", borderTop: depth ? `1px solid ${C.line}` : "none", background: depth % 2 ? C.panel : "transparent" }}>
+          {kids.length ? <Caret open={isOpen} small /> : <span style={{ width: 12, display: "inline-block" }} />}
+          <span style={{ fontSize: 13, color: C.ink }}>{n.n}</span>
+          {n.z && <span style={{ fontSize: 12, color: C.sub }}>（{n.z}）</span>}
+          {n.f && <span style={{ marginLeft: 6, padding: "1px 6px", borderRadius: 4, fontSize: 10, background: "#0f8b7e22", color: "#0f8b7e", border: "1px solid #0f8b7e44" }}>可挂货</span>}
+          <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>{kids.length ? `${counts.get(n.i) || 0} 末级` : ""}</span>
+          <span style={{ fontSize: 10, color: C.faint, minWidth: 46, textAlign: "right" }}>L{n.l} · {n.i}</span>
+        </div>
+        {isOpen && kids.map(k => row(k, depth + 1))}
+      </div>
+    );
+  };
+
+  if (err) return <div style={{ color: "#e06c62", fontSize: 13 }}>类目数据加载失败：{err}</div>;
+  if (!data) return <div style={{ color: C.sub, fontSize: 13 }}>正在加载 ManoMano 类目树…</div>;
+
+  const st = data.stat || {};
+  return (
+    <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 16px", flexWrap: "wrap" }}>
+        <span style={{ fontSize: 15, fontWeight: 700 }}>ManoMano 官方类目树</span>
+        <span style={{ fontSize: 11, color: C.sub }}>
+          {Object.keys(st.levels || {}).length} 级 · {st.nodes} 节点 · {st.final} 个可挂货末级类目 · {st.zh || 0} 条中文
+        </span>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜类目 / ID（法语或中文都行）"
+          style={{ marginLeft: "auto", width: 240, padding: "7px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 8, color: C.ink, fontSize: 12, outline: "none" }} />
+        <span style={{ fontSize: 11, color: C.faint }}>点开逐级看 · 名称＝官方法语（中文）</span>
+      </div>
+      <div style={{ borderTop: `1px solid ${C.line}`, maxHeight: "72vh", overflow: "auto" }}>
+        {view.length ? view.map(n => row(n, 0)) : <div style={{ padding: "18px 16px", fontSize: 12, color: C.faint }}>没搜到「{q}」</div>}
+      </div>
     </div>
   );
 }
