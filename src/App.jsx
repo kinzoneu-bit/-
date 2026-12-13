@@ -11607,16 +11607,10 @@ function Shelf() {
           <option value="manomano">manomano</option>
           <option value="cd">cd Cdiscount</option>
         </select>
-        {plat === "cd" && <span style={{ fontSize: 11, color: C.faint }}>CD 类目树待接入（先看发货/库存口径，类目后补）</span>}
       </div>
 
-      {plat === "manomano" && <ManoShelf />}
-      {plat === "cd" && (
-        <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "26px 18px", textAlign: "center", color: C.sub, fontSize: 13 }}>
-          Cdiscount 类目树还没接（CD 侧目前只接了订单 / 库存 / 费用）。<br />
-          <span style={{ fontSize: 11, color: C.faint }}>要接的话下一步去 CD 开放平台拉类目表，同样结构导进来。</span>
-        </div>
-      )}
+      {plat === "manomano" && <OfficialShelf plat="manomano" />}
+      {plat === "cd" && <OfficialShelf plat="cd" />}
 
       <div style={{ display: plat === "amz" ? "flex" : "none", flexDirection: "column", gap: 10 }}>
         {brands.map(b => {
@@ -11956,23 +11950,28 @@ function Shelf() {
   );
 }
 
-// ---------------- ManoMano 官方类目树 (KK 2026-12-13) ----------------
-// 数据源: public/mm_cats.json ← partnersapi /api/v1/products/categories
-// 显示: 官方法语（中文）; 只有 finalNode=true 的末级类目能挂 offer
-function ManoShelf() {
+// ---------------- 第三方平台官方类目树 (KK 2026-12-13) ----------------
+// ManoMano: public/mm_cats.json ← partnersapi /api/v1/products/categories（4 级，finalNode 可挂 offer）
+// Cdiscount: public/cd_cats.json ← Octopia seller/v2 /categories（3 级，L3 可挂商品；中文只翻前两级）
+// 显示: 官方法语（中文）; i=ID n=原名 z=中文 l=层级 f=可挂货 c=子节点
+function OfficialShelf({ plat }) {
+  const cfg = plat === "cd"
+    ? { file: "/cd_cats.json", title: "Cdiscount 官方类目树", note: "点开逐级看 · 法语（中文）· 仅前两级带中文，末级按需补" }
+    : { file: "/mm_cats.json", title: "ManoMano 官方类目树", note: "点开逐级看 · 名称＝官方法语（中文）" };
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [open, setOpen] = useState({});
   const [q, setQ] = useState("");
   useEffect(() => {
+    setData(null); setErr(null); setOpen({}); setQ("");
     (async () => {
       try {
-        const r = await fetch("/mm_cats.json");
+        const r = await fetch(cfg.file);
         if (!r.ok) throw new Error("HTTP " + r.status);
         setData(await r.json());
-      } catch (e) { console.error("mm_cats load err:", e); setErr(String(e)); }
+      } catch (e) { console.error(cfg.file + " load err:", e); setErr(String(e)); }
     })();
-  }, []);
+  }, [cfg.file]);
 
   // 每个节点下的末级类目数
   const counts = useMemo(() => {
@@ -12020,19 +12019,19 @@ function ManoShelf() {
   };
 
   if (err) return <div style={{ color: "#e06c62", fontSize: 13 }}>类目数据加载失败：{err}</div>;
-  if (!data) return <div style={{ color: C.sub, fontSize: 13 }}>正在加载 ManoMano 类目树…</div>;
+  if (!data) return <div style={{ color: C.sub, fontSize: 13 }}>正在加载 {cfg.title}…</div>;
 
   const st = data.stat || {};
   return (
     <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 16px", flexWrap: "wrap" }}>
-        <span style={{ fontSize: 15, fontWeight: 700 }}>ManoMano 官方类目树</span>
+        <span style={{ fontSize: 15, fontWeight: 700 }}>{cfg.title}</span>
         <span style={{ fontSize: 11, color: C.sub }}>
           {Object.keys(st.levels || {}).length} 级 · {st.nodes} 节点 · {st.final} 个可挂货末级类目 · {st.zh || 0} 条中文
         </span>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜类目 / ID（法语或中文都行）"
           style={{ marginLeft: "auto", width: 240, padding: "7px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 8, color: C.ink, fontSize: 12, outline: "none" }} />
-        <span style={{ fontSize: 11, color: C.faint }}>点开逐级看 · 名称＝官方法语（中文）</span>
+        <span style={{ fontSize: 11, color: C.faint }}>{cfg.note}</span>
       </div>
       <div style={{ borderTop: `1px solid ${C.line}`, maxHeight: "72vh", overflow: "auto" }}>
         {view.length ? view.map(n => row(n, 0)) : <div style={{ padding: "18px 16px", fontSize: 12, color: C.faint }}>没搜到「{q}」</div>}
