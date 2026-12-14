@@ -6588,8 +6588,28 @@ function PromoConfigTable({ page }) {
   const [pwd, setPwd] = useState("");
   const [addCol, setAddCol] = useState(false);
   const [newCol, setNewCol] = useState({ label: "", type: "text" });
+  // —— 从阿里云 API 导入 ——
+  const [impOpen, setImpOpen] = useState(false);
+  const [impUrl, setImpUrl] = useState("/data/order_records?platform=eq.cdiscount&limit=100");
+  const [impToken, setImpToken] = useState("");
+  const [impRows, setImpRows] = useState(null);
+  const [impFields, setImpFields] = useState([]);
+  const [impMap, setImpMap] = useState({});
+  const [impMode, setImpMode] = useState("append");
+  const [impErr, setImpErr] = useState(null);
+  const [impBusy, setImpBusy] = useState(false);
 
   const canEdit = ["admin", "fr", "cd_promotion"].includes(role);
+  const API_BASE = "https://8.163.102.151.sslip.io:8443";
+  const IMP_PRESETS = [
+    { label: "CD 订单", path: "/data/order_records?platform=eq.cdiscount&limit=100" },
+    { label: "CD 库存", path: "/data/inventory?platform=eq.cdiscount&limit=100" },
+    { label: "MM 订单", path: "/data/mm_order?limit=100" },
+    { label: "MM 库存快照", path: "/data/mm_stock_snapshot?limit=100" },
+    { label: "AMZ 库存快照", path: "/data/fba_stock_daily?limit=100" },
+    { label: "运维费用", path: "/data/opsfee_monthly?limit=100" },
+    { label: "汇率", path: "/data/fx_rates?limit=100" },
+  ];
 
   useEffect(() => {
     let on = true;
@@ -6627,6 +6647,43 @@ function PromoConfigTable({ page }) {
     const k = "c" + Date.now().toString(36);
     put(n => { n.columns.push({ k, label, type: newCol.type }); n.rows.forEach(r => { r[k] = ""; }); });
     setNewCol({ label: "", type: "text" }); setAddCol(false);
+  };
+
+  // —— API 拉取 → 字段映射 → 导入 draft ——
+  const doFetchApi = async () => {
+    if (!impToken.trim()) { setImpErr("请填 API token（诗琪/雪梅各自的那把 key）"); return; }
+    setImpBusy(true); setImpErr(null); setImpRows(null);
+    try {
+      const url = API_BASE + impUrl + (impUrl.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(impToken.trim());
+      const r = await fetch(url);
+      const d = await r.json();
+      if (!d.ok) throw new Error(d.msg || ("HTTP " + r.status));
+      const rows = d.data?.rows || [];
+      if (!rows.length) throw new Error("这个查询没有返回数据行，换个条件试试");
+      const fields = Object.keys(rows[0]);
+      setImpFields(fields); setImpRows(rows);
+      // 自动按列名/标签匹配字段
+      const guess = {};
+      draft.columns.forEach(c => {
+        const key = (c.k || "").toLowerCase(), label = (c.label || "").toLowerCase();
+        const hit = fields.find(f => f.toLowerCase() === key || f.toLowerCase() === label)
+                 || fields.find(f => f.toLowerCase().includes(key) || f.toLowerCase().includes(label));
+        if (hit) guess[c.k] = hit;
+      });
+      setImpMap(guess);
+    } catch (e) { setImpErr(String(e.message || e)); }
+    setImpBusy(false);
+  };
+
+  const doImportApi = () => {
+    if (!impRows?.length) return;
+    const mapped = impRows.map(row => {
+      const o = {};
+      draft.columns.forEach(c => { const f = impMap[c.k]; if (f) o[c.k] = row[f] ?? ""; });
+      return o;
+    });
+    put(n => { n.rows = impMode === "replace" ? mapped : [...n.rows, ...mapped]; });
+    setImpOpen(false); setImpRows(null); setImpErr(null); setImpToken("");
   };
 
   const submit = async () => {
@@ -6711,6 +6768,7 @@ function PromoConfigTable({ page }) {
         {canEdit && (
           <div style={{ display: "flex", gap: 8, padding: "12px 14px", borderTop: `1px solid ${C.line}` }}>
             <button onClick={addRow} style={{ ...inp, cursor: "pointer", fontWeight: 600 }}>＋ 加一行</button>
+            <button onClick={() => { setImpOpen(true); setImpErr(null); setImpRows(null); }} style={{ ...inp, cursor: "pointer", fontWeight: 600, color: C.brand }}>↧ 从 API 导入</button>
             {!addCol ? (
               <button onClick={() => setAddCol(true)} style={{ ...inp, cursor: "pointer" }}>＋ 加一列</button>
             ) : (
@@ -6751,6 +6809,78 @@ function PromoConfigTable({ page }) {
         </div>
       )}
       {confirm === false && err && <div style={{ fontSize: 12, color: C.rec }}>{err}</div>}
+
+      {impOpen && (
+        <div style={{ position: "fixed", inset: 0, background: "#0008", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 999 }}>
+          <div style={{ background: C.panel, borderRadius: 12, padding: 22, width: 640, maxHeight: "88vh", overflow: "auto", border: `1px solid ${C.line}` }}>
+            <div style={{ display: "flex", alignItems: "center", marginBottom: 14 }}>
+              <span style={{ fontSize: 15, fontWeight: 700 }}>从阿里云 API 导入数据</span>
+              <span onClick={() => setImpOpen(false)} style={{ marginLeft: "auto", cursor: "pointer", color: C.sub, fontSize: 20, lineHeight: 1 }}>×</span>
+            </div>
+            <div style={{ fontSize: 12, color: C.sub, marginBottom: 14 }}>
+              选数据源 → 填你自己的 token → 拉取 → 对照字段 → 导入。导入后进「待提交」，仍需底部确认提交入库。
+            </div>
+
+            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+              <span style={{ fontSize: 12, width: 66, color: C.sub }}>数据源</span>
+              <select value={IMP_PRESETS.some(p => p.path === impUrl) ? impUrl : ""}
+                onChange={e => e.target.value && setImpUrl(e.target.value)} style={{ ...inp, flex: 1 }}>
+                <option value="">自定义（下方直接改）</option>
+                {IMP_PRESETS.map(p => <option key={p.label} value={p.path}>{p.label}</option>)}
+              </select>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 10 }}>
+              <span style={{ fontSize: 12, width: 66, color: C.sub, paddingTop: 6 }}>接口路径</span>
+              <input value={impUrl} onChange={e => setImpUrl(e.target.value)} style={{ ...inp, flex: 1 }}
+                placeholder="/data/order_records?platform=eq.cdiscount&limit=100" />
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+              <span style={{ fontSize: 12, width: 66, color: C.sub }}>API token</span>
+              <input type="password" value={impToken} onChange={e => setImpToken(e.target.value)}
+                placeholder="你的运营 key" style={{ ...inp, flex: 1 }} />
+              <button onClick={doFetchApi} disabled={impBusy} style={{ padding: "7px 16px", background: C.brand, color: "#fff", border: "none", borderRadius: 7, cursor: "pointer", fontSize: 12, fontWeight: 700, opacity: impBusy ? .6 : 1 }}>
+                {impBusy ? "拉取中…" : "拉取"}
+              </button>
+            </div>
+            {impErr && <div style={{ fontSize: 12, color: C.rec, margin: "6px 0 10px 74px" }}>{impErr}</div>}
+
+            {impRows && (
+              <>
+                <div style={{ fontSize: 12, color: C.brand, margin: "12px 0 8px", fontWeight: 600 }}>
+                  拉到 {impRows.length} 行 · {impFields.length} 个字段 — 对照下面的列，选每列取哪个字段（已自动猜好）
+                </div>
+                <div style={{ border: `1px solid ${C.line}`, borderRadius: 8, overflow: "hidden" }}>
+                  {draft.columns.map(c => (
+                    <div key={c.k} style={{ display: "flex", gap: 8, alignItems: "center", padding: "6px 10px", borderBottom: `1px solid ${C.line}` }}>
+                      <span style={{ fontSize: 12, width: 110, color: C.ink }}>{c.label}</span>
+                      <span style={{ fontSize: 11, color: C.faint }}>←</span>
+                      <select value={impMap[c.k] || ""} onChange={e => setImpMap(m => ({ ...m, [c.k]: e.target.value }))} style={{ ...inp, flex: 1 }}>
+                        <option value="">（不导入）</option>
+                        {impFields.map(f => <option key={f} value={f}>{f}</option>)}
+                      </select>
+                      <span style={{ fontSize: 11, color: C.faint, width: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {impMap[c.k] ? String(impRows[0][impMap[c.k]] ?? "").slice(0, 18) : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 14, alignItems: "center", margin: "14px 0", fontSize: 12 }}>
+                  <label style={{ cursor: "pointer", color: impMode === "append" ? C.brand : C.sub }}>
+                    <input type="radio" checked={impMode === "append"} onChange={() => setImpMode("append")} /> 追加到现有 {draft.rows.length} 行后面
+                  </label>
+                  <label style={{ cursor: "pointer", color: impMode === "replace" ? C.brand : C.sub }}>
+                    <input type="radio" checked={impMode === "replace"} onChange={() => setImpMode("replace")} /> 替换现有全部行
+                  </label>
+                </div>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button onClick={() => setImpOpen(false)} style={{ padding: "8px 16px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 7, cursor: "pointer", color: C.sub, fontSize: 12 }}>取消</button>
+                  <button onClick={doImportApi} style={{ padding: "8px 18px", background: C.brand, color: "#fff", border: "none", borderRadius: 7, cursor: "pointer", fontSize: 12, fontWeight: 700 }}>导入 {impRows.length} 行</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
