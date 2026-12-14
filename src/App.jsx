@@ -725,7 +725,7 @@ export default function App() {
         {tab === "kpi" && <KpiDashboard />}
         {tab === "shelf" && <Shelf />}
         {tab === "overview" && <Overview siteEvals={siteEvals} onPick={(p) => { setSel(p); setTab("progress"); }} />}
-        {tab === "track" && <Track selSku={selSku} setSelSku={setSelSku} />}
+        {tab === "track" && <PromoConfigTable page="track" />}
         {tab === "progress" && <LinkProgress />}
         {tab === "purchase" && <Purchase />}
         {tab === "shipments" && <Shipments />}
@@ -733,9 +733,9 @@ export default function App() {
         {tab === "stockrecon" && <StockRecon />}
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
-        {tab === "asinlife" && <AsinLifecycle />}
-        {tab === "adanalysis" && <AdAnalysis />}
-        {tab === "score" && <LinkScore />}
+        {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
+        {tab === "adanalysis" && <PromoConfigTable page="adanalysis" />}
+        {tab === "score" && <PromoConfigTable page="score" />}
         {tab === "ordersummary" && <OrderSummary />}
         {tab === "opsfee" && <OpsFee />}
         {tab === "costbook" && <CostBook />}
@@ -6571,6 +6571,186 @@ function AsinLifecycle() {
       <div style={{ display: "grid", gap: 12 }}>
         {BLOCKS.map(b => <Block key={b.idx} {...b} />)}
       </div>
+    </div>
+  );
+}
+
+// ---------------- 推广四页 · 诗琪可自助维护的配置表格 ----------------
+// 表 promo_page_data (sql/create_promo_page_data.sql): 每页一行, 列定义 columns + 数据 rows
+// 可写: admin + fr + cd_promotion(诗琪); 其余只读。改动先进待提交 → 确认提交(密码) → 入库
+function PromoConfigTable({ page }) {
+  const [role, setRole] = useState(null);
+  const [cfg, setCfg] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [pwd, setPwd] = useState("");
+  const [addCol, setAddCol] = useState(false);
+  const [newCol, setNewCol] = useState({ label: "", type: "text" });
+
+  const canEdit = ["admin", "fr", "cd_promotion"].includes(role);
+
+  useEffect(() => {
+    let on = true;
+    supabase.auth.getUser().then(({ data }) => { if (on) setRole(getUserRole(data?.user?.email || "")); });
+    return () => { on = false; };
+  }, []);
+
+  const load = async () => {
+    setBusy(true); setErr(null);
+    const { data, error } = await supabase.from("promo_page_data").select("*").eq("page", page).maybeSingle();
+    if (error) { setErr(String(error.message || error)); setBusy(false); return; }
+    const c = data || { page, title: page, subtitle: "", columns: [], rows: [] };
+    setCfg(c);
+    setDraft({ title: c.title || "", subtitle: c.subtitle || "", columns: c.columns || [], rows: c.rows || [] });
+    setBusy(false);
+  };
+  useEffect(() => { load(); }, [page]);
+
+  const dirty = useMemo(() => {
+    if (!cfg || !draft) return false;
+    return JSON.stringify([draft.title, draft.subtitle, draft.columns, draft.rows]) !==
+           JSON.stringify([cfg.title || "", cfg.subtitle || "", cfg.columns || [], cfg.rows || []]);
+  }, [cfg, draft]);
+
+  const put = (fn) => setDraft(d => { const n = JSON.parse(JSON.stringify(d)); fn(n); return n; });
+  const setMeta = (k, v) => put(n => { n[k] = v; });
+  const setCell = (ri, k, v) => put(n => { if (!n.rows[ri]) n.rows[ri] = {}; n.rows[ri][k] = v; });
+  const setCol = (ci, v) => put(n => { n.columns[ci].label = v; });
+  const delCol = (ci) => put(n => { const col = n.columns[ci]; n.columns.splice(ci, 1); n.rows.forEach(r => delete r[col.k]); });
+  const delRow = (ri) => put(n => { n.rows.splice(ri, 1); });
+  const addRow = () => put(n => { n.rows.push({}); });
+  const doAddCol = () => {
+    const label = newCol.label.trim();
+    if (!label) return;
+    const k = "c" + Date.now().toString(36);
+    put(n => { n.columns.push({ k, label, type: newCol.type }); n.rows.forEach(r => { r[k] = ""; }); });
+    setNewCol({ label: "", type: "text" }); setAddCol(false);
+  };
+
+  const submit = async () => {
+    if (pwd !== "852963") { setErr("密码不对"); return; }
+    setBusy(true); setErr(null);
+    const { error } = await supabase.from("promo_page_data").upsert({
+      page, title: draft.title, subtitle: draft.subtitle,
+      columns: draft.columns, rows: draft.rows,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "page" });
+    setBusy(false);
+    if (error) { setErr(String(error.message || error)); return; }
+    setConfirm(false); setPwd(""); await load();
+  };
+
+  if (!draft) return <div style={{ fontSize: 13, color: C.sub }}>{busy ? "加载中…" : (err ? "加载失败：" + err : "无数据")}</div>;
+
+  const inp = { fontSize: 12, color: C.ink, background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, padding: "6px 8px", outline: "none" };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "16px 18px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {canEdit ? (
+            <input value={draft.title} onChange={e => setMeta("title", e.target.value)} style={{ ...inp, fontSize: 15, fontWeight: 700, border: "none", background: "transparent", padding: 0, width: 220 }} />
+          ) : (
+            <span style={{ fontSize: 15, fontWeight: 700 }}>{draft.title}</span>
+          )}
+          <span style={{ fontSize: 11, color: C.faint }}>
+            {canEdit ? "点标题/说明可直接改 · 表头改列名 · 单元格点开填 · 改完底部提交" : "只读"}
+          </span>
+          <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>
+            {draft.rows.length} 行 · {draft.columns.length} 列 · {canEdit ? "可编辑" : "只读"}
+          </span>
+        </div>
+        {canEdit ? (
+          <input value={draft.subtitle} onChange={e => setMeta("subtitle", e.target.value)} placeholder="添加页面说明…" style={{ ...inp, width: "100%", marginTop: 8, border: "none", background: "transparent", padding: "2px 0", color: C.sub }} />
+        ) : (
+          <div style={{ fontSize: 12, color: C.sub, marginTop: 5 }}>{draft.subtitle}</div>
+        )}
+      </div>
+
+      <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 720 }}>
+          <thead>
+            <tr style={{ background: "#1f3a68", color: "#fff" }}>
+              <th style={{ padding: "10px 8px", textAlign: "left", width: 46, borderRight: "1px solid #ffffff22" }}>#</th>
+              {draft.columns.map((c, ci) => (
+                <th key={c.k} style={{ padding: "10px 8px", textAlign: "left", minWidth: 130 }}>
+                  {canEdit ? (
+                    <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <input value={c.label} onChange={e => setCol(ci, e.target.value)} style={{ ...inp, width: "100%", background: "transparent", color: "#fff", border: "1px solid #ffffff44" }} />
+                      <span onClick={() => delCol(ci)} title="删除该列" style={{ cursor: "pointer", color: "#ffb3ad", fontWeight: 700 }}>×</span>
+                    </span>
+                  ) : c.label}
+                </th>
+              ))}
+              {canEdit && <th style={{ padding: "10px 8px", width: 60 }}>操作</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {draft.rows.map((r, ri) => (
+              <tr key={ri} style={{ background: ri % 2 ? C.panel2 : C.panel, borderTop: `1px solid ${C.line}` }}>
+                <td style={{ padding: "8px", color: C.faint }}>{ri + 1}</td>
+                {draft.columns.map(c => (
+                  <td key={c.k} style={{ padding: "5px 6px" }}>
+                    {canEdit ? (
+                      <input value={r[c.k] ?? ""} onChange={e => setCell(ri, c.k, e.target.value)} style={{ ...inp, width: "100%" }} />
+                    ) : (r[c.k] ?? "")}
+                  </td>
+                ))}
+                {canEdit && <td style={{ padding: "5px 6px" }}><span onClick={() => delRow(ri)} style={{ cursor: "pointer", color: C.rec, fontSize: 12 }}>删除</span></td>}
+              </tr>
+            ))}
+            {!draft.rows.length && (
+              <tr><td colSpan={draft.columns.length + (canEdit ? 2 : 1)} style={{ padding: 40, textAlign: "center", color: C.faint }}>
+                {canEdit ? "还没有数据行，点下方「加一行」开始录入" : "暂无数据"}
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+        {canEdit && (
+          <div style={{ display: "flex", gap: 8, padding: "12px 14px", borderTop: `1px solid ${C.line}` }}>
+            <button onClick={addRow} style={{ ...inp, cursor: "pointer", fontWeight: 600 }}>＋ 加一行</button>
+            {!addCol ? (
+              <button onClick={() => setAddCol(true)} style={{ ...inp, cursor: "pointer" }}>＋ 加一列</button>
+            ) : (
+              <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input value={newCol.label} onChange={e => setNewCol(n => ({ ...n, label: e.target.value }))} placeholder="列名" style={inp} />
+                <select value={newCol.type} onChange={e => setNewCol(n => ({ ...n, type: e.target.value }))} style={inp}>
+                  <option value="text">文本</option><option value="number">数字</option>
+                </select>
+                <button onClick={doAddCol} style={{ ...inp, cursor: "pointer", background: C.brand, color: "#fff", border: "none" }}>确定</button>
+                <button onClick={() => setAddCol(false)} style={{ ...inp, cursor: "pointer" }}>取消</button>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {canEdit && dirty && (
+        <div style={{ position: "sticky", bottom: 0, zIndex: 20, display: "flex", alignItems: "center", gap: 12, background: "#fff8e8", border: "1px solid #e0a83a", borderRadius: 12, padding: "12px 16px", boxShadow: "0 -4px 18px #0001" }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: "#8a5d08" }}>● 有未提交的改动</span>
+          <span style={{ fontSize: 11, color: "#8a5d08" }}>改动只在本页暂存，确认提交后才写入数据库</span>
+          <button onClick={() => { setConfirm(true); setPwd(""); setErr(null); }} disabled={busy} style={{ marginLeft: "auto", padding: "8px 18px", background: C.brand, color: "#fff", border: "none", borderRadius: 7, cursor: "pointer", fontWeight: 700, fontSize: 12, opacity: busy ? .6 : 1 }}>确认提交</button>
+          <button onClick={load} style={{ padding: "8px 14px", background: C.panel, color: C.sub, border: `1px solid ${C.line}`, borderRadius: 7, cursor: "pointer", fontSize: 12 }}>撤销全部</button>
+        </div>
+      )}
+
+      {confirm && (
+        <div style={{ position: "fixed", inset: 0, background: "#0008", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 999 }}>
+          <div style={{ background: C.panel, borderRadius: 12, padding: 24, width: 380 }}>
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>确认提交改动</div>
+            <div style={{ fontSize: 12, color: C.sub, marginBottom: 14 }}>将覆盖本页的列定义与全部数据行，请输入确认密码。</div>
+            <input type="password" value={pwd} onChange={e => setPwd(e.target.value)} placeholder="密码" style={{ ...inp, width: "100%" }} />
+            {err && <div style={{ fontSize: 12, color: C.rec, marginTop: 8 }}>{err}</div>}
+            <div style={{ display: "flex", gap: 8, marginTop: 16, justifyContent: "flex-end" }}>
+              <button onClick={() => { setConfirm(false); setPwd(""); setErr(null); }} style={{ padding: "7px 14px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 7, cursor: "pointer", color: C.sub }}>取消</button>
+              <button onClick={submit} disabled={busy} style={{ padding: "7px 16px", background: C.brand, color: "#fff", border: "none", borderRadius: 7, cursor: "pointer" }}>确定</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirm === false && err && <div style={{ fontSize: 12, color: C.rec }}>{err}</div>}
     </div>
   );
 }
