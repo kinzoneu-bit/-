@@ -6582,6 +6582,7 @@ function AsinLifecycle() {
 // 可写: admin + fr + cd_promotion(诗琪); 其余只读。改动先进待提交 → 确认提交(密码) → 入库
 function PromoConfigTable({ page }) {
   const [role, setRole] = useState(null);
+  const [plat, setPlat] = useState("amz");   // 平台维度: amz / cd / mano，各平台各一份页面配置
   const [cfg, setCfg] = useState(null);
   const [draft, setDraft] = useState(null);
   const [err, setErr] = useState(null);
@@ -6634,16 +6635,16 @@ function PromoConfigTable({ page }) {
 
   const load = async () => {
     setBusy(true); setErr(null);
-    const { data, error } = await supabase.from("promo_page_data").select("*").eq("page", page).maybeSingle();
+    const { data, error } = await supabase.from("promo_page_data").select("*").eq("page", page).eq("platform", plat).maybeSingle();
     if (error) { setErr(String(error.message || error)); setBusy(false); return; }
-    const c = data || { page, title: page, subtitle: "", columns: [], rows: [], blocks: [] };
+    const c = data || { page, platform: plat, title: page, subtitle: "", columns: [], rows: [], blocks: [] };
     const norm = { ...c, blocks: blocksOf(c) };
     setCfg(norm);
     setDraft({ title: norm.title || "", subtitle: norm.subtitle || "", blocks: norm.blocks });
     setImpRows(null); setImpTarget("");
     setBusy(false);
   };
-  useEffect(() => { load(); }, [page]);
+  useEffect(() => { load(); }, [page, plat]);
 
   const dirty = useMemo(() => {
     if (!cfg || !draft) return false;
@@ -6735,10 +6736,10 @@ function PromoConfigTable({ page }) {
     setBusy(true); setErr(null);
     const first = draft.blocks.find(b => b.type === "table") || { columns: [], rows: [] };
     const { error } = await supabase.from("promo_page_data").upsert({
-      page, title: draft.title, subtitle: draft.subtitle, blocks: draft.blocks,
+      page, platform: plat, title: draft.title, subtitle: draft.subtitle, blocks: draft.blocks,
       columns: first.columns || [], rows: first.rows || [],
       updated_at: new Date().toISOString(),
-    }, { onConflict: "page" });
+    }, { onConflict: "page,platform" });
     setBusy(false);
     if (error) { setErr(String(error.message || error)); return; }
     setConfirm(false); setPwd(""); await load();
@@ -6749,6 +6750,12 @@ function PromoConfigTable({ page }) {
   const inp = { fontSize: 12, color: C.ink, background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, padding: "6px 8px", outline: "none" };
   const tinyBtn = { ...inp, cursor: "pointer", padding: "4px 9px" };
   const TYPE_LABEL = { table: "数据表格", note: "文字方框", kpi: "指标卡" };
+  const PLATS = [{ k: "amz", l: "amazon" }, { k: "cd", l: "cdiscount" }, { k: "mano", l: "manomano" }];
+  const switchPlat = (v) => {
+    if (v === plat) return;
+    if (dirty && !window.confirm("当前平台还有未提交的改动，切换平台会丢弃这些改动，继续？")) return;
+    setPlat(v);
+  };
 
   const renderBlock = (b) => (
     <div key={b.id} style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "14px 16px", gridColumn: b.width === "half" ? "span 1" : "span 2", minWidth: 0 }}>
@@ -6867,6 +6874,10 @@ function PromoConfigTable({ page }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "16px 18px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <select value={plat} onChange={e => switchPlat(e.target.value)} title="选择平台：每个平台一份独立的页面配置与数据"
+            style={{ fontSize: 12, fontWeight: 700, color: "#fff", background: C.brand, border: "none", borderRadius: 7, padding: "5px 10px", cursor: "pointer", outline: "none" }}>
+            {PLATS.map(p => <option key={p.k} value={p.k} style={{ color: "#1b1b1b", background: "#fff" }}>{p.l}</option>)}
+          </select>
           {canEdit ? (
             <input value={draft.title} onChange={e => setMeta("title", e.target.value)} style={{ ...inp, fontSize: 15, fontWeight: 700, border: "none", background: "transparent", padding: 0, width: 220 }} />
           ) : (
@@ -6889,7 +6900,7 @@ function PromoConfigTable({ page }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 12, alignItems: "start" }}>
         {draft.blocks.length ? draft.blocks.map(renderBlock) : (
           <div style={{ gridColumn: "span 2", background: C.panel, border: `1px dashed ${C.line}`, borderRadius: 12, padding: 40, textAlign: "center", color: C.faint, fontSize: 13 }}>
-            还没有区块，点下方「＋ 添加区块」开始设计页面
+            还没有区块，点下方「＋ 添加区块」开始设计页面（当前平台：{(PLATS.find(p => p.k === plat) || {}).l}）
           </div>
         )}
       </div>
