@@ -6575,8 +6575,10 @@ function AsinLifecycle() {
   );
 }
 
-// ---------------- 推广四页 · 诗琪可自助维护的配置表格 ----------------
-// 表 promo_page_data (sql/create_promo_page_data.sql): 每页一行, 列定义 columns + 数据 rows
+// ---------------- 推广四页 · 诗琪可自助「设计整页」的区块编辑器 ----------------
+// 表 promo_page_data (sql/create_promo_page_data.sql): 每页一行
+//   title/subtitle = 页头; blocks = 有序区块 [table|note|kpi], 支持整行/半行排版
+//   columns/rows = 第一个表格区块的兼容镜像; 老数据无 blocks 时自动生成一个表格区块
 // 可写: admin + fr + cd_promotion(诗琪); 其余只读。改动先进待提交 → 确认提交(密码) → 入库
 function PromoConfigTable({ page }) {
   const [role, setRole] = useState(null);
@@ -6586,10 +6588,11 @@ function PromoConfigTable({ page }) {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [pwd, setPwd] = useState("");
-  const [addCol, setAddCol] = useState(false);
+  const [addColFor, setAddColFor] = useState(null);
   const [newCol, setNewCol] = useState({ label: "", type: "text" });
   // —— 从阿里云 API 导入 ——
   const [impOpen, setImpOpen] = useState(false);
+  const [impTarget, setImpTarget] = useState("");
   const [impUrl, setImpUrl] = useState("/data/order_records?platform=eq.cdiscount&limit=100");
   const [impToken, setImpToken] = useState("");
   const [impRows, setImpRows] = useState(null);
@@ -6610,6 +6613,18 @@ function PromoConfigTable({ page }) {
     { label: "运维费用", path: "/data/opsfee_monthly?limit=100" },
     { label: "汇率", path: "/data/fx_rates?limit=100" },
   ];
+  const uid = () => "b" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const normBlock = (b) => {
+    const id = b.id || uid();
+    if (b.type === "table") return { ...b, id, columns: b.columns || [], rows: b.rows || [] };
+    if (b.type === "kpi") return { ...b, id, items: b.items || [] };
+    return { ...b, id, text: b.text || "" };
+  };
+  const blocksOf = (c) => {
+    const arr = Array.isArray(c.blocks) ? c.blocks : [];
+    if (arr.length) return arr.map(normBlock);
+    return [{ id: uid(), type: "table", title: "数据表", width: "full", columns: c.columns || [], rows: c.rows || [] }];
+  };
 
   useEffect(() => {
     let on = true;
@@ -6621,37 +6636,65 @@ function PromoConfigTable({ page }) {
     setBusy(true); setErr(null);
     const { data, error } = await supabase.from("promo_page_data").select("*").eq("page", page).maybeSingle();
     if (error) { setErr(String(error.message || error)); setBusy(false); return; }
-    const c = data || { page, title: page, subtitle: "", columns: [], rows: [] };
-    setCfg(c);
-    setDraft({ title: c.title || "", subtitle: c.subtitle || "", columns: c.columns || [], rows: c.rows || [] });
+    const c = data || { page, title: page, subtitle: "", columns: [], rows: [], blocks: [] };
+    const norm = { ...c, blocks: blocksOf(c) };
+    setCfg(norm);
+    setDraft({ title: norm.title || "", subtitle: norm.subtitle || "", blocks: norm.blocks });
+    setImpRows(null); setImpTarget("");
     setBusy(false);
   };
   useEffect(() => { load(); }, [page]);
 
   const dirty = useMemo(() => {
     if (!cfg || !draft) return false;
-    return JSON.stringify([draft.title, draft.subtitle, draft.columns, draft.rows]) !==
-           JSON.stringify([cfg.title || "", cfg.subtitle || "", cfg.columns || [], cfg.rows || []]);
+    return JSON.stringify([draft.title, draft.subtitle, draft.blocks]) !==
+           JSON.stringify([cfg.title || "", cfg.subtitle || "", cfg.blocks || []]);
   }, [cfg, draft]);
 
   const put = (fn) => setDraft(d => { const n = JSON.parse(JSON.stringify(d)); fn(n); return n; });
   const setMeta = (k, v) => put(n => { n[k] = v; });
-  const setCell = (ri, k, v) => put(n => { if (!n.rows[ri]) n.rows[ri] = {}; n.rows[ri][k] = v; });
-  const setCol = (ci, v) => put(n => { n.columns[ci].label = v; });
-  const delCol = (ci) => put(n => { const col = n.columns[ci]; n.columns.splice(ci, 1); n.rows.forEach(r => delete r[col.k]); });
-  const delRow = (ri) => put(n => { n.rows.splice(ri, 1); });
-  const addRow = () => put(n => { n.rows.push({}); });
-  const doAddCol = () => {
+  const findB = (n, id) => n.blocks.find(b => b.id === id);
+  const updateBlock = (id, patch) => put(n => { const b = findB(n, id); if (b) Object.assign(b, patch); });
+  const delBlock = (id) => put(n => { n.blocks = n.blocks.filter(b => b.id !== id); });
+  const moveBlock = (id, dir) => put(n => {
+    const i = n.blocks.findIndex(b => b.id === id), j = i + dir;
+    if (i >= 0 && j >= 0 && j < n.blocks.length) { const t = n.blocks[i]; n.blocks[i] = n.blocks[j]; n.blocks[j] = t; }
+  });
+  const addBlock = (type) => put(n => {
+    const base = { id: uid(), type, width: "full" };
+    if (type === "table") n.blocks.push({ ...base, title: "数据表", columns: [], rows: [] });
+    else if (type === "kpi") n.blocks.push({ ...base, title: "指标卡", items: [{ label: "指标一", value: "0", note: "" }] });
+    else n.blocks.push({ ...base, title: "文字说明", text: "" });
+  });
+
+  // —— 表格区块操作 ——
+  const setCell = (bid, ri, k, v) => put(n => { const b = findB(n, bid); if (b) { if (!b.rows[ri]) b.rows[ri] = {}; b.rows[ri][k] = v; } });
+  const setCol = (bid, ci, v) => put(n => { const b = findB(n, bid); if (b) b.columns[ci].label = v; });
+  const delCol = (bid, ci) => put(n => {
+    const b = findB(n, bid); if (!b) return;
+    const col = b.columns[ci]; b.columns.splice(ci, 1); b.rows.forEach(r => delete r[col.k]);
+  });
+  const delRow = (bid, ri) => put(n => { const b = findB(n, bid); if (b) b.rows.splice(ri, 1); });
+  const addRow = (bid) => put(n => { const b = findB(n, bid); if (b) b.rows.push({}); });
+  const doAddCol = (bid) => {
     const label = newCol.label.trim();
     if (!label) return;
-    const k = "c" + Date.now().toString(36);
-    put(n => { n.columns.push({ k, label, type: newCol.type }); n.rows.forEach(r => { r[k] = ""; }); });
-    setNewCol({ label: "", type: "text" }); setAddCol(false);
+    const k = "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+    put(n => { const b = findB(n, bid); if (b) { b.columns.push({ k, label, type: newCol.type }); b.rows.forEach(r => { r[k] = ""; }); } });
+    setNewCol({ label: "", type: "text" }); setAddColFor(null);
   };
+  // —— 指标卡操作 ——
+  const setKpi = (bid, i, k, v) => put(n => { const b = findB(n, bid); if (b?.items[i]) b.items[i][k] = v; });
+  const addKpi = (bid) => put(n => { const b = findB(n, bid); if (b) b.items.push({ label: "新指标", value: "0", note: "" }); });
+  const delKpi = (bid, i) => put(n => { const b = findB(n, bid); if (b) b.items.splice(i, 1); });
 
-  // —— API 拉取 → 字段映射 → 导入 draft ——
+  const tables = (draft?.blocks || []).filter(b => b.type === "table");
+  const targetTable = tables.find(b => b.id === impTarget) || tables[0];
+
+  // —— API 拉取 → 字段映射 → 导入指定表格区块 ——
   const doFetchApi = async () => {
     if (!impToken.trim()) { setImpErr("请填 API token（诗琪/雪梅各自的那把 key）"); return; }
+    if (!targetTable) { setImpErr("本页还没有数据表格，请先加一个表格区块"); return; }
     setImpBusy(true); setImpErr(null); setImpRows(null);
     try {
       const url = API_BASE + impUrl + (impUrl.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(impToken.trim());
@@ -6662,9 +6705,8 @@ function PromoConfigTable({ page }) {
       if (!rows.length) throw new Error("这个查询没有返回数据行，换个条件试试");
       const fields = Object.keys(rows[0]);
       setImpFields(fields); setImpRows(rows);
-      // 自动按列名/标签匹配字段
       const guess = {};
-      draft.columns.forEach(c => {
+      targetTable.columns.forEach(c => {
         const key = (c.k || "").toLowerCase(), label = (c.label || "").toLowerCase();
         const hit = fields.find(f => f.toLowerCase() === key || f.toLowerCase() === label)
                  || fields.find(f => f.toLowerCase().includes(key) || f.toLowerCase().includes(label));
@@ -6674,24 +6716,27 @@ function PromoConfigTable({ page }) {
     } catch (e) { setImpErr(String(e.message || e)); }
     setImpBusy(false);
   };
-
   const doImportApi = () => {
-    if (!impRows?.length) return;
+    if (!impRows?.length || !targetTable) return;
     const mapped = impRows.map(row => {
       const o = {};
-      draft.columns.forEach(c => { const f = impMap[c.k]; if (f) o[c.k] = row[f] ?? ""; });
+      targetTable.columns.forEach(c => { const f = impMap[c.k]; if (f) o[c.k] = row[f] ?? ""; });
       return o;
     });
-    put(n => { n.rows = impMode === "replace" ? mapped : [...n.rows, ...mapped]; });
+    put(n => {
+      const b = findB(n, targetTable.id); if (!b) return;
+      b.rows = impMode === "replace" ? mapped : [...b.rows, ...mapped];
+    });
     setImpOpen(false); setImpRows(null); setImpErr(null); setImpToken("");
   };
 
   const submit = async () => {
     if (pwd !== "852963") { setErr("密码不对"); return; }
     setBusy(true); setErr(null);
+    const first = draft.blocks.find(b => b.type === "table") || { columns: [], rows: [] };
     const { error } = await supabase.from("promo_page_data").upsert({
-      page, title: draft.title, subtitle: draft.subtitle,
-      columns: draft.columns, rows: draft.rows,
+      page, title: draft.title, subtitle: draft.subtitle, blocks: draft.blocks,
+      columns: first.columns || [], rows: first.rows || [],
       updated_at: new Date().toISOString(),
     }, { onConflict: "page" });
     setBusy(false);
@@ -6702,6 +6747,121 @@ function PromoConfigTable({ page }) {
   if (!draft) return <div style={{ fontSize: 13, color: C.sub }}>{busy ? "加载中…" : (err ? "加载失败：" + err : "无数据")}</div>;
 
   const inp = { fontSize: 12, color: C.ink, background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, padding: "6px 8px", outline: "none" };
+  const tinyBtn = { ...inp, cursor: "pointer", padding: "4px 9px" };
+  const TYPE_LABEL = { table: "数据表格", note: "文字方框", kpi: "指标卡" };
+
+  const renderBlock = (b) => (
+    <div key={b.id} style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "14px 16px", gridColumn: b.width === "half" ? "span 1" : "span 2", minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+        <span style={{ fontSize: 10, color: C.brand, background: C.panel2, padding: "2px 7px", borderRadius: 5 }}>{TYPE_LABEL[b.type] || b.type}</span>
+        {canEdit ? (
+          <input value={b.title || ""} onChange={e => updateBlock(b.id, { title: e.target.value })} style={{ ...inp, border: "none", background: "transparent", fontWeight: 700, padding: "2px 4px", width: 170 }} />
+        ) : (
+          <span style={{ fontSize: 13, fontWeight: 700 }}>{b.title}</span>
+        )}
+        {canEdit && (
+          <span style={{ marginLeft: "auto", display: "flex", gap: 6, alignItems: "center" }}>
+            <select value={b.width || "full"} onChange={e => updateBlock(b.id, { width: e.target.value })} style={{ ...tinyBtn }} title="区块占整行或半行">
+              <option value="full">整行</option><option value="half">半行</option>
+            </select>
+            <button onClick={() => moveBlock(b.id, -1)} style={tinyBtn} title="上移">↑</button>
+            <button onClick={() => moveBlock(b.id, 1)} style={tinyBtn} title="下移">↓</button>
+            <button onClick={() => delBlock(b.id)} style={{ ...tinyBtn, color: C.rec }}>删除区块</button>
+          </span>
+        )}
+      </div>
+
+      {b.type === "note" && (
+        canEdit
+          ? <textarea value={b.text || ""} onChange={e => updateBlock(b.id, { text: e.target.value })} rows={4} placeholder="在这里写说明文字…" style={{ ...inp, width: "100%", resize: "vertical", lineHeight: 1.6 }} />
+          : <div style={{ whiteSpace: "pre-wrap", fontSize: 12, color: C.sub, lineHeight: 1.7 }}>{b.text}</div>
+      )}
+
+      {b.type === "kpi" && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 8 }}>
+          {(b.items || []).map((it, i) => (
+            <div key={i} style={{ position: "relative", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8, padding: "10px 12px" }}>
+              {canEdit && <span onClick={() => delKpi(b.id, i)} title="删除指标" style={{ position: "absolute", right: 8, top: 4, cursor: "pointer", color: C.rec, fontWeight: 700 }}>×</span>}
+              {canEdit ? (
+                <>
+                  <input value={it.label ?? ""} onChange={e => setKpi(b.id, i, "label", e.target.value)} style={{ ...inp, width: "100%", border: "none", background: "transparent", padding: 0, color: C.sub }} placeholder="指标名" />
+                  <input value={it.value ?? ""} onChange={e => setKpi(b.id, i, "value", e.target.value)} style={{ ...inp, width: "100%", border: "none", background: "transparent", padding: "4px 0", fontSize: 21, fontWeight: 700, color: C.brand }} placeholder="数值" />
+                  <input value={it.note ?? ""} onChange={e => setKpi(b.id, i, "note", e.target.value)} style={{ ...inp, width: "100%", border: "none", background: "transparent", padding: 0, color: C.faint }} placeholder="备注（可选）" />
+                </>
+              ) : (
+                <>
+                  <div style={{ fontSize: 11, color: C.sub }}>{it.label}</div>
+                  <div style={{ fontSize: 21, fontWeight: 700, color: C.brand, margin: "4px 0" }}>{it.value}</div>
+                  {it.note && <div style={{ fontSize: 10, color: C.faint }}>{it.note}</div>}
+                </>
+              )}
+            </div>
+          ))}
+          {canEdit && <button onClick={() => addKpi(b.id)} style={{ ...tinyBtn, minHeight: 70, color: C.brand }}>＋ 加指标</button>}
+        </div>
+      )}
+
+      {b.type === "table" && (
+        <div style={{ overflow: "auto", border: `1px solid ${C.line}`, borderRadius: 8 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: Math.max(560, (b.columns || []).length * 140) }}>
+            <thead>
+              <tr style={{ background: "#1f3a68", color: "#fff" }}>
+                <th style={{ padding: "9px 8px", textAlign: "left", width: 42, borderRight: "1px solid #ffffff22" }}>#</th>
+                {(b.columns || []).map((c, ci) => (
+                  <th key={c.k} style={{ padding: "9px 8px", textAlign: "left", minWidth: 130 }}>
+                    {canEdit ? (
+                      <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <input value={c.label} onChange={e => setCol(b.id, ci, e.target.value)} style={{ ...inp, width: "100%", background: "transparent", color: "#fff", border: "1px solid #ffffff44" }} />
+                        <span onClick={() => delCol(b.id, ci)} title="删除该列" style={{ cursor: "pointer", color: "#ffb3ad", fontWeight: 700 }}>×</span>
+                      </span>
+                    ) : c.label}
+                  </th>
+                ))}
+                {canEdit && <th style={{ padding: "9px 8px", width: 52 }}>操作</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {(b.rows || []).map((r, ri) => (
+                <tr key={ri} style={{ background: ri % 2 ? C.panel2 : C.panel, borderTop: `1px solid ${C.line}` }}>
+                  <td style={{ padding: 8, color: C.faint }}>{ri + 1}</td>
+                  {(b.columns || []).map(c => (
+                    <td key={c.k} style={{ padding: "5px 6px" }}>
+                      {canEdit ? <input value={r[c.k] ?? ""} onChange={e => setCell(b.id, ri, c.k, e.target.value)} style={{ ...inp, width: "100%" }} /> : (r[c.k] ?? "")}
+                    </td>
+                  ))}
+                  {canEdit && <td style={{ padding: "5px 6px" }}><span onClick={() => delRow(b.id, ri)} style={{ cursor: "pointer", color: C.rec, fontSize: 12 }}>删除</span></td>}
+                </tr>
+              ))}
+              {!b.rows?.length && (
+                <tr><td colSpan={(b.columns || []).length + (canEdit ? 2 : 1)} style={{ padding: 26, textAlign: "center", color: C.faint }}>
+                  {canEdit ? "还没有数据行，点下方「加一行」或「从 API 导入」" : "暂无数据"}
+                </td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {canEdit && b.type === "table" && (
+        <div style={{ display: "flex", gap: 8, paddingTop: 10, flexWrap: "wrap", alignItems: "center" }}>
+          <button onClick={() => addRow(b.id)} style={tinyBtn}>＋ 加一行</button>
+          <button onClick={() => { setImpTarget(b.id); setImpRows(null); setImpErr(null); setImpOpen(true); }} style={{ ...tinyBtn, color: C.brand }}>↧ 从 API 导入</button>
+          {!addColFor || addColFor !== b.id ? (
+            <button onClick={() => setAddColFor(b.id)} style={tinyBtn}>＋ 加一列</button>
+          ) : (
+            <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input value={newCol.label} onChange={e => setNewCol(n => ({ ...n, label: e.target.value }))} placeholder="列名" style={inp} />
+              <select value={newCol.type} onChange={e => setNewCol(n => ({ ...n, type: e.target.value }))} style={inp}>
+                <option value="text">文本</option><option value="number">数字</option>
+              </select>
+              <button onClick={() => doAddCol(b.id)} style={{ ...tinyBtn, background: C.brand, color: "#fff", border: "none" }}>确定</button>
+              <button onClick={() => setAddColFor(null)} style={tinyBtn}>取消</button>
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -6713,10 +6873,10 @@ function PromoConfigTable({ page }) {
             <span style={{ fontSize: 15, fontWeight: 700 }}>{draft.title}</span>
           )}
           <span style={{ fontSize: 11, color: C.faint }}>
-            {canEdit ? "点标题/说明可直接改 · 表头改列名 · 单元格点开填 · 改完底部提交" : "只读"}
+            {canEdit ? "标题/说明可直接改 · 区块可增删上下移、整行/半行 · 改完底部提交" : "只读"}
           </span>
           <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>
-            {draft.rows.length} 行 · {draft.columns.length} 列 · {canEdit ? "可编辑" : "只读"}
+            {draft.blocks.length} 个区块 · {canEdit ? "可设计" : "只读"}
           </span>
         </div>
         {canEdit ? (
@@ -6726,64 +6886,23 @@ function PromoConfigTable({ page }) {
         )}
       </div>
 
-      <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 720 }}>
-          <thead>
-            <tr style={{ background: "#1f3a68", color: "#fff" }}>
-              <th style={{ padding: "10px 8px", textAlign: "left", width: 46, borderRight: "1px solid #ffffff22" }}>#</th>
-              {draft.columns.map((c, ci) => (
-                <th key={c.k} style={{ padding: "10px 8px", textAlign: "left", minWidth: 130 }}>
-                  {canEdit ? (
-                    <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      <input value={c.label} onChange={e => setCol(ci, e.target.value)} style={{ ...inp, width: "100%", background: "transparent", color: "#fff", border: "1px solid #ffffff44" }} />
-                      <span onClick={() => delCol(ci)} title="删除该列" style={{ cursor: "pointer", color: "#ffb3ad", fontWeight: 700 }}>×</span>
-                    </span>
-                  ) : c.label}
-                </th>
-              ))}
-              {canEdit && <th style={{ padding: "10px 8px", width: 60 }}>操作</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {draft.rows.map((r, ri) => (
-              <tr key={ri} style={{ background: ri % 2 ? C.panel2 : C.panel, borderTop: `1px solid ${C.line}` }}>
-                <td style={{ padding: "8px", color: C.faint }}>{ri + 1}</td>
-                {draft.columns.map(c => (
-                  <td key={c.k} style={{ padding: "5px 6px" }}>
-                    {canEdit ? (
-                      <input value={r[c.k] ?? ""} onChange={e => setCell(ri, c.k, e.target.value)} style={{ ...inp, width: "100%" }} />
-                    ) : (r[c.k] ?? "")}
-                  </td>
-                ))}
-                {canEdit && <td style={{ padding: "5px 6px" }}><span onClick={() => delRow(ri)} style={{ cursor: "pointer", color: C.rec, fontSize: 12 }}>删除</span></td>}
-              </tr>
-            ))}
-            {!draft.rows.length && (
-              <tr><td colSpan={draft.columns.length + (canEdit ? 2 : 1)} style={{ padding: 40, textAlign: "center", color: C.faint }}>
-                {canEdit ? "还没有数据行，点下方「加一行」开始录入" : "暂无数据"}
-              </td></tr>
-            )}
-          </tbody>
-        </table>
-        {canEdit && (
-          <div style={{ display: "flex", gap: 8, padding: "12px 14px", borderTop: `1px solid ${C.line}` }}>
-            <button onClick={addRow} style={{ ...inp, cursor: "pointer", fontWeight: 600 }}>＋ 加一行</button>
-            <button onClick={() => { setImpOpen(true); setImpErr(null); setImpRows(null); }} style={{ ...inp, cursor: "pointer", fontWeight: 600, color: C.brand }}>↧ 从 API 导入</button>
-            {!addCol ? (
-              <button onClick={() => setAddCol(true)} style={{ ...inp, cursor: "pointer" }}>＋ 加一列</button>
-            ) : (
-              <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <input value={newCol.label} onChange={e => setNewCol(n => ({ ...n, label: e.target.value }))} placeholder="列名" style={inp} />
-                <select value={newCol.type} onChange={e => setNewCol(n => ({ ...n, type: e.target.value }))} style={inp}>
-                  <option value="text">文本</option><option value="number">数字</option>
-                </select>
-                <button onClick={doAddCol} style={{ ...inp, cursor: "pointer", background: C.brand, color: "#fff", border: "none" }}>确定</button>
-                <button onClick={() => setAddCol(false)} style={{ ...inp, cursor: "pointer" }}>取消</button>
-              </span>
-            )}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 12, alignItems: "start" }}>
+        {draft.blocks.length ? draft.blocks.map(renderBlock) : (
+          <div style={{ gridColumn: "span 2", background: C.panel, border: `1px dashed ${C.line}`, borderRadius: 12, padding: 40, textAlign: "center", color: C.faint, fontSize: 13 }}>
+            还没有区块，点下方「＋ 添加区块」开始设计页面
           </div>
         )}
       </div>
+
+      {canEdit && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, padding: "12px 14px" }}>
+          <span style={{ fontSize: 12, color: C.sub, fontWeight: 600 }}>＋ 添加区块</span>
+          <button onClick={() => addBlock("note")} style={tinyBtn}>文字方框</button>
+          <button onClick={() => addBlock("table")} style={tinyBtn}>数据表格</button>
+          <button onClick={() => addBlock("kpi")} style={tinyBtn}>指标卡</button>
+          <span style={{ fontSize: 11, color: C.faint, marginLeft: 6 }}>每个区块可选整行/半行，箭头调整上下顺序</span>
+        </div>
+      )}
 
       {canEdit && dirty && (
         <div style={{ position: "sticky", bottom: 0, zIndex: 20, display: "flex", alignItems: "center", gap: 12, background: "#fff8e8", border: "1px solid #e0a83a", borderRadius: 12, padding: "12px 16px", boxShadow: "0 -4px 18px #0001" }}>
@@ -6796,9 +6915,9 @@ function PromoConfigTable({ page }) {
 
       {confirm && (
         <div style={{ position: "fixed", inset: 0, background: "#0008", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 999 }}>
-          <div style={{ background: C.panel, borderRadius: 12, padding: 24, width: 380 }}>
+          <div style={{ background: C.panel, borderRadius: 12, padding: 24, width: 380, border: `1px solid ${C.line}` }}>
             <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>确认提交改动</div>
-            <div style={{ fontSize: 12, color: C.sub, marginBottom: 14 }}>将覆盖本页的列定义与全部数据行，请输入确认密码。</div>
+            <div style={{ fontSize: 12, color: C.sub, marginBottom: 14 }}>将覆盖本页的标题、说明与全部区块（含表格数据），请输入确认密码。</div>
             <input type="password" value={pwd} onChange={e => setPwd(e.target.value)} placeholder="密码" style={{ ...inp, width: "100%" }} />
             {err && <div style={{ fontSize: 12, color: C.rec, marginTop: 8 }}>{err}</div>}
             <div style={{ display: "flex", gap: 8, marginTop: 16, justifyContent: "flex-end" }}>
@@ -6818,9 +6937,14 @@ function PromoConfigTable({ page }) {
               <span onClick={() => setImpOpen(false)} style={{ marginLeft: "auto", cursor: "pointer", color: C.sub, fontSize: 20, lineHeight: 1 }}>×</span>
             </div>
             <div style={{ fontSize: 12, color: C.sub, marginBottom: 14 }}>
-              选数据源 → 填你自己的 token → 拉取 → 对照字段 → 导入。导入后进「待提交」，仍需底部确认提交入库。
+              选目标表格 → 数据源 → 填你自己的 token → 拉取 → 对照字段 → 导入。导入后进「待提交」，仍需底部确认提交入库。
             </div>
-
+            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+              <span style={{ fontSize: 12, width: 66, color: C.sub }}>导入到</span>
+              <select value={targetTable?.id || ""} onChange={e => { setImpTarget(e.target.value); setImpRows(null); }} style={{ ...inp, flex: 1 }}>
+                {tables.map((t, i) => <option key={t.id} value={t.id}>{t.title || ("表格 " + (i + 1))}</option>)}
+              </select>
+            </div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
               <span style={{ fontSize: 12, width: 66, color: C.sub }}>数据源</span>
               <select value={IMP_PRESETS.some(p => p.path === impUrl) ? impUrl : ""}
@@ -6844,13 +6968,13 @@ function PromoConfigTable({ page }) {
             </div>
             {impErr && <div style={{ fontSize: 12, color: C.rec, margin: "6px 0 10px 74px" }}>{impErr}</div>}
 
-            {impRows && (
+            {impRows && targetTable && (
               <>
                 <div style={{ fontSize: 12, color: C.brand, margin: "12px 0 8px", fontWeight: 600 }}>
                   拉到 {impRows.length} 行 · {impFields.length} 个字段 — 对照下面的列，选每列取哪个字段（已自动猜好）
                 </div>
                 <div style={{ border: `1px solid ${C.line}`, borderRadius: 8, overflow: "hidden" }}>
-                  {draft.columns.map(c => (
+                  {targetTable.columns.map(c => (
                     <div key={c.k} style={{ display: "flex", gap: 8, alignItems: "center", padding: "6px 10px", borderBottom: `1px solid ${C.line}` }}>
                       <span style={{ fontSize: 12, width: 110, color: C.ink }}>{c.label}</span>
                       <span style={{ fontSize: 11, color: C.faint }}>←</span>
@@ -6866,10 +6990,10 @@ function PromoConfigTable({ page }) {
                 </div>
                 <div style={{ display: "flex", gap: 14, alignItems: "center", margin: "14px 0", fontSize: 12 }}>
                   <label style={{ cursor: "pointer", color: impMode === "append" ? C.brand : C.sub }}>
-                    <input type="radio" checked={impMode === "append"} onChange={() => setImpMode("append")} /> 追加到现有 {draft.rows.length} 行后面
+                    <input type="radio" checked={impMode === "append"} onChange={() => setImpMode("append")} /> 追加到该表现有 {targetTable.rows?.length || 0} 行后面
                   </label>
                   <label style={{ cursor: "pointer", color: impMode === "replace" ? C.brand : C.sub }}>
-                    <input type="radio" checked={impMode === "replace"} onChange={() => setImpMode("replace")} /> 替换现有全部行
+                    <input type="radio" checked={impMode === "replace"} onChange={() => setImpMode("replace")} /> 替换该表现有全部行
                   </label>
                 </div>
                 <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
