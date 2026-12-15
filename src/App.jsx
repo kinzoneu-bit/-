@@ -5883,7 +5883,7 @@ function OrderRecords() {
     { k: "gross_margin", l: "毛利率", w: 58, t: "pct" },
     // 是否退款 → 统一叫「退货」；是否可售所有平台都显示（Mano 后续有退货也要能标）— KK 2026-12-03
     { k: "refund", l: "退货", w: 60, tip: "该单是否退货/退款：云端每日读平台订单状态自动标记；退款金额与净损失见悬停" },
-    { k: "refund_saleable", l: "是否可售", w: 76, tip: "退回的货能不能再卖：可售=货值冲回，不可售=全损，待核实=运营还没标" },
+    { k: "refund_saleable", l: "是否可售", w: 76, tip: "退回的货能不能再卖：可售=货值冲回，不可售=全损。亚马逊由退货报告 detailed-disposition 自动判定，不再人工核实" },
     // 退款三项费用挪到「是否可售」之后，且默认收起 — KK 2026-12-11
     ...(view.some(isAmz) && showRefFee ? OC_REF_FEE : []),
   ];
@@ -6395,7 +6395,7 @@ function OrderRecords() {
                 <div style={{ fontSize: 14, fontWeight: 700 }}>退款核实</div>
                 <span style={{ fontSize: 11, color: C.faint, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                   title="卖家退款默认全损（到仓价×件数 + 未退佣金 + FBC配送费），标「可售」才冲回货值；拒收与未出仓只损费用类，与可售无关；亚马逊 FBA 已赔付的按赔付金额冲减损失">
-                  卖家退款默认<b style={{ color: C.ref }}>全损</b>（到仓价×件数＋未退佣金＋FBC配送费），标「可售」才冲回货值；<b style={{ color: C.watch }}>拒收只损费用类</b>，与可售无关；亚马逊<b style={{ color: C.brand }}>已赔付</b>按赔付额冲减
+                  卖家退款默认<b style={{ color: C.ref }}>全损</b>（到仓价×件数＋未退佣金＋FBC配送费），标「可售」才冲回货值；<b style={{ color: C.watch }}>拒收只损费用类</b>，与可售无关；亚马逊<b style={{ color: C.brand }}>已赔付</b>按赔付额冲减；亚马逊可售性由<b style={{ color: C.brand }}>退货报告自动判定</b>，无需人工核
                 </span>
                 <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
                   <div style={{ display: "flex", gap: 4 }}>
@@ -6457,6 +6457,10 @@ function OrderRecords() {
                           ? <span style={{ fontSize: 11, color: C.watch }}>拒收 · 只损运费</span>
                           : !refShipped(r)
                           ? <span style={{ fontSize: 11, color: C.faint }} title="货没出仓，货值不计损，按默认口径">未出仓 · 默认</span>
+                          // 亚马逊：可售性由退货报告 detailed-disposition 自动判定，不再人工点选 (KK 2026-12-15)
+                          : isAmz(r)
+                          ? <span style={{ fontSize: 11, fontWeight: 700, color: r.refund_saleable === true ? C.brand : C.ref }}
+                              title="自动判定：亚马逊客户退货报告 detailed-disposition — SELLABLE=可售，其余=不可售；不再人工核实">自动 · {r.refund_saleable === true ? "可售" : "不可售"}</span>
                           : <>
                               <Btn on={st === true} onClick={() => setRefDraft(d => ({ ...d, [r.id]: true }))}>可售</Btn>
                               <Btn on={st === false} onClick={() => setRefDraft(d => ({ ...d, [r.id]: false }))}>不可售</Btn>
@@ -6470,7 +6474,7 @@ function OrderRecords() {
               </div>
               <div style={{ padding: "12px 18px", borderTop: `1px solid ${C.line}`, display: "flex", alignItems: "center", gap: 10 }}>
                 <span style={{ fontSize: 11, color: C.faint }}>
-                  只核已出仓的退款（可售/不可售）；拒收与未出仓按固定口径自动算，不占待核。改动直接写库并重算净损失与毛利
+                  只核已出仓的退款（可售/不可售）；亚马逊由退货报告自动判定、无需人工核；拒收与未出仓按固定口径自动算，不占待核。改动直接写库并重算净损失与毛利
                 </span>
                 <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
                   <button onClick={() => setShowRefAudit(false)} style={{ padding: "6px 14px", background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 6, color: C.sub, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>取消</button>
