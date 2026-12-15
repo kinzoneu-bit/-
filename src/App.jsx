@@ -5789,6 +5789,8 @@ function OrderRecords() {
     { k: "refund_commission", l: "退款手续费", w: 72, t: "eur", tip: "退款时扣的佣金手续费 — 取 RefundCommission；未回写前显示 —" },
     { k: "commission_refund", l: "佣金退回", w: 66, t: "eur", tip: "退款时退还的佣金 — 取退款事件 Commission；未回写前显示 —" },
     { k: "digital_fee_refund", l: "数服费退回", w: 72, t: "eur", tip: "退款时退还的数字服务费 — 取退款事件 DigitalServicesFee；未回写前显示 —" },
+    // FBA 赔偿（物流赔付）放退款类费用组最后一项 — KK 2026-12-15
+    { k: "reimb_amt", l: "FBA赔偿", w: 78, t: "eur", tip: "亚马逊 FBA 物流赔付：客户退货赔付 / 仓库丢失 / 仓库损坏，已扣冲回 — 来自 FBA 赔偿报告，按订单号+SKU 匹配到订单；按行汇率冲减退款损失并计入毛利" },
   ];
   // 财务明细整组（VAT → 运费返点）：看着像一条账单链，逐列摆出来太占宽，
   // 收成一组默认隐藏，点顶部三角展开 — KK 2026-12-11
@@ -5877,8 +5879,6 @@ function OrderRecords() {
     { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
     ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
-    // 亚马逊 FBA 赔偿（物流赔付）：来自 FBA 赔偿报告，按订单号+SKU 匹配；已冲减损失并计入毛利 (KK 2026-12-15)
-    ...(view.some(isAmz) ? [{ k: "reimb_amt", l: "FBA赔偿", w: 78, t: "eur", tip: "亚马逊 FBA 物流赔付：客户退货赔付 / 仓库丢失 / 仓库损坏，已扣冲回 — 来自 FBA 赔偿报告，按订单号+SKU 匹配到订单；按行汇率冲减退款损失并计入毛利" }] : []),
     { k: "gross_profit", l: "毛利¥", w: 80, t: "money", hl: true },
     { k: "gross_margin", l: "毛利率", w: 58, t: "pct" },
     // 是否退款 → 统一叫「退货」；是否可售所有平台都显示（Mano 后续有退货也要能标）— KK 2026-12-03
@@ -6194,8 +6194,10 @@ function OrderRecords() {
       {/* 两个折叠开关并排：① 财务明细整组（VAT→运费返点）② 退款类费用三项。
           平时都收着，表就只剩 售价/到手/毛利 这条主线；要逐项核账时点三角展开 (KK 2026-12-11) */}
       {showToggleBar && (() => {
-        const feeRows = view.filter(r => Number(r.refund_commission || 0) !== 0 || Number(r.commission_refund || 0) !== 0 || Number(r.digital_fee_refund || 0) !== 0);
-        const feeSum = feeRows.reduce((a, r) => a + Number(r.commission_refund || 0) + Number(r.digital_fee_refund || 0) - Math.abs(Number(r.refund_commission || 0)), 0);
+        const feeRows = view.filter(r => Number(r.refund_commission || 0) !== 0 || Number(r.commission_refund || 0) !== 0 || Number(r.digital_fee_refund || 0) !== 0 || hasReimb(r));
+        const feeSum = feeRows.reduce((a, r) => a + Number(r.commission_refund || 0) + Number(r.digital_fee_refund || 0) - Math.abs(Number(r.refund_commission || 0)) + reimbOf(r), 0);
+        const reimbSum = view.reduce((a, r) => a + reimbOf(r), 0);
+        const refFeeNames = OC_REF_FEE.map(c => c.l).join(" / ");
         const s = (k) => view.reduce((a, r) => a + Number(r[k] || 0), 0);
         const commSum = s("commission_amt");
         const fbaSum = s("service_fee");
@@ -6215,11 +6217,11 @@ function OrderRecords() {
             {showRefFeeBar && (
               <button onClick={() => setShowRefFee(v => !v)}
                 title={showRefFee
-                  ? "收起退款手续费 / 佣金退回 / 数服费退回"
-                  : `展开退款手续费 / 佣金退回 / 数服费退回三列${feeRows.length ? `（当前筛选下 ${feeRows.length} 单有数，净额 ${eur(feeSum)}）` : ""}`}
+                  ? `收起${refFeeNames}`
+                  : `展开${refFeeNames}共 ${OC_REF_FEE.length} 列${feeRows.length ? `（当前筛选下 ${feeRows.length} 单有数，净额 ${eur(feeSum)}${reimbSum ? `，其中 FBA赔偿 ${reimbSum > 0 ? "+" : "-"}€${Math.abs(reimbSum).toFixed(2)}` : ""}）` : ""}`}
                 style={bt(showRefFee)}>
                 <span style={arrow(showRefFee)}>▶</span>
-                退款类费用 3 项{feeRows.length ? ` · ${feeRows.length} 单` : ""}
+                退款类费用 {OC_REF_FEE.length} 项{feeRows.length ? ` · ${feeRows.length} 单` : ""}
               </button>
             )}
           </div>
