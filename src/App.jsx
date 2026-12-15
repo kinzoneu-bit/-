@@ -5877,6 +5877,8 @@ function OrderRecords() {
     { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
     ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
+    // 亚马逊 FBA 赔偿（物流赔付）：来自 FBA 赔偿报告，按订单号+SKU 匹配；已冲减损失并计入毛利 (KK 2026-12-15)
+    ...(view.some(isAmz) ? [{ k: "reimb_amt", l: "FBA赔偿", w: 78, t: "eur", tip: "亚马逊 FBA 物流赔付：客户退货赔付 / 仓库丢失 / 仓库损坏，已扣冲回 — 来自 FBA 赔偿报告，按订单号+SKU 匹配到订单；按行汇率冲减退款损失并计入毛利" }] : []),
     { k: "gross_profit", l: "毛利¥", w: 80, t: "money", hl: true },
     { k: "gross_margin", l: "毛利率", w: 58, t: "pct" },
     // 是否退款 → 统一叫「退货」；是否可售所有平台都显示（Mano 后续有退货也要能标）— KK 2026-12-03
@@ -5993,6 +5995,12 @@ function OrderRecords() {
     }
     // 是否退款：云端每日读订单状态自动标记（是/否），退款金额放 tooltip
     if (c.k === "refund") return isRefund(r) ? "是" : "否";
+    // FBA 赔偿（亚马逊物流赔付净额 €）：正数赔付，负数冲回；无赔偿显示 —
+    if (c.k === "reimb_amt") {
+      if (!isAmz(r) || !hasReimb(r)) return "—";
+      const v = reimbOf(r);
+      return (v > 0 ? "+" : "-") + "€" + Math.abs(v).toFixed(2);
+    }
     // 是否可售：运营在「退款核实」人工标记；未退款不显示
     if (c.k === "refund_saleable") {
       if (!isRefund(r)) return "—";
@@ -6264,6 +6272,13 @@ function OrderRecords() {
                 }
                 // 到仓价列存的是单价，合计必须 × 数量，且不含退款行（退款货值走退款损失）
                 if (c.k === "landed_cost") return <div key={c.k} title="已售商品成本 = 到仓价单价 × 数量（不含退款行，退款货值另计）" style={{ textAlign: "right", color: C.ink, ...bd }}>{money(costSum)}</div>;
+                // FBA 赔偿合计：只统计匹配到该行的赔付净额（含被冲回的负数）
+                if (c.k === "reimb_amt") {
+                  const rowsR = view.filter(hasReimb);
+                  const amt = rowsR.reduce((a, r) => a + reimbOf(r), 0);
+                  return <div key={c.k} title={rowsR.length ? `${rowsR.length} 单匹配到亚马逊 FBA 赔偿，净额 ${amt > 0 ? "+" : amt < 0 ? "-" : ""}€${Math.abs(amt).toFixed(2)}（已按行汇率冲减损失、计入毛利）` : "当前筛选下没有匹配到 FBA 赔偿的订单"}
+                    style={{ textAlign: "right", color: amt > 0 ? C.brand : amt < 0 ? C.ref : C.faint, ...bd }}>{rowsR.length ? `${amt > 0 ? "+" : amt < 0 ? "-" : ""}€${Math.abs(amt).toFixed(2)}` : "—"}</div>;
+                }
                 if (OC_SUM.includes(c.k)) {
                   // 毛利要含退款损失（退款行的 gross_profit 就是净损失）；其余列都是正常销售口径
                   // Mano 行的到手与毛利可能来自前端估算 → 统一用汇总函数，不从字段直读 — KK 2026-12-03
@@ -6303,6 +6318,9 @@ function OrderRecords() {
               }}>
                 {OC.map(c => (
                   <div key={c.k} title={c.k === "refund" ? refundTitle(r)
+                    : c.k === "reimb_amt" ? (hasReimb(r)
+                      ? `亚马逊 FBA 赔偿 · ${REIMB_TYPE[r.reimb_type] || r.reimb_type || "亚马逊赔偿"}${r.reimb_date ? " · " + r.reimb_date : ""} · ${reimbOf(r) > 0 ? "赔付" : "冲回"} €${Math.abs(reimbOf(r)).toFixed(2)}（折合 ${money(reimbOf(r) * amzRateOf(r))}，已冲减损失并计入毛利）`
+                      : "")
                     : (c.k === "value_bucket" && isCdRow(r) && rRef)
                       ? `已全额退款冲销，本栏不计收入（显示 0）｜原取值 ${eur(r.value_bucket)}，原始金额见「总价」列`
                       : (cellOf(c, r, i) === "—" ? "" : String(cellOf(c, r, i)))}
@@ -6312,11 +6330,12 @@ function OrderRecords() {
                       // 退款列已是金额(€)，右对齐才和统计行一致 —— 原来左对齐会与合计行错位 (KK 2026-11-26)
                       textAlign: ["idx", "order_date", "order_no", "region", "product", "sku"].includes(c.k) ? "left" : "right",
                       // 负利润压过一切配色：亏钱的单必须是红的（退款行本来就是红，不冲突）
-                      fontWeight: (negGp && isGpCol(c)) ? 700 : (rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400)),
+                      fontWeight: (negGp && isGpCol(c)) ? 700 : (c.k === "reimb_amt" && hasReimb(r)) ? 700 : (rRef && (c.k === "refund" || c.k === "refund_saleable" || c.hl) ? 700 : (c.hl ? 600 : 400)),
                       background: (c.k === "gross_profit" && negGp) ? C.refBg : undefined,
                       color: (negGp && c.k === "gross_profit") || (negGm && c.k === "gross_margin") ? C.ref
                         : (c.k === "value_bucket" && isCdRow(r) && rRef) ? C.faint
                         : c.hl ? (rRef ? C.ref : C.brand)
+                        : c.k === "reimb_amt" ? (hasReimb(r) ? (reimbOf(r) > 0 ? C.brand : C.ref) : C.faint)
                         : c.k === "idx" ? C.faint
                         : c.k === "refund" ? (rRef ? C.ref : C.faint)
                         : c.k === "refund_saleable" ? (!rRef ? C.faint : hasReimb(r) ? C.brand : r.refund_saleable === true ? C.brand : r.refund_saleable === false ? C.ref : C.watch)
