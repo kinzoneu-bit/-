@@ -6225,8 +6225,10 @@ function OrderRecords() {
                   const refRows = view.filter(isRefund);
                   const nYes = refRows.filter(r => r.refund_saleable === true).length;
                   const nNo = refRows.filter(r => r.refund_saleable === false).length;
-                  const nPend = refRows.length - nYes - nNo;
-                  return <div key={c.k} title={`可售 ${nYes} · 不可售 ${nNo} · 待核实 ${nPend}`}
+                  // 只数「已出仓且未定可售性」的真待核；未退货 / 拒收 / 未出仓不走可售核实，不能算进来 (KK 2026-12-15)
+                  const nPend = refRows.filter(refPending).length;
+                  const nSkip = refRows.length - nYes - nNo - nPend;
+                  return <div key={c.k} title={`可售 ${nYes} · 不可售 ${nNo} · 待核实 ${nPend}${nSkip ? ` · 无需核（未退货/拒收/未出仓）${nSkip}` : ""}`}
                     style={{ textAlign: "right", color: nPend ? C.watch : C.faint, ...bd }}>{refRows.length ? (nPend ? "待核 " + nPend : "已核完") : "—"}</div>;
                 }
                 // 到仓价列存的是单价，合计必须 × 数量，且不含退款行（退款货值走退款损失）
