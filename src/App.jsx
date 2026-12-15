@@ -5346,16 +5346,30 @@ function OrderSummary() {
   const [err, setErr] = useState("");
   useEffect(() => {
     let alive = true;
-    Promise.all([
-      supabase.from("order_records").select("order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht").limit(5000),
-      supabase.from("inventory").select("sku,product_name,platform").limit(5000),
-    ]).then(([or, iv]) => {
+    // 分页拉全量（KK 2026-12-15）：原来 select().limit(5000) 单次请求，
+    // 但 PostgREST 单次硬上限 1000 → 4729 行只回来 1000 行，账面销量/营业额被截掉 3/4
+    const fetchAll = async (table, cols) => {
+      const PAGE = 1000, all = [];
+      for (let off = 0; ; off += PAGE) {
+        const { data, error } = await supabase.from(table).select(cols)
+          .order("id", { ascending: true }).range(off, off + PAGE - 1);
+        if (error) { if (alive) setErr(error.message); break; }
+        const part = data || [];
+        all.push(...part);
+        if (part.length < PAGE) break;
+      }
+      return all;
+    };
+    (async () => {
+      const [orRows, ivRows] = await Promise.all([
+        fetchAll("order_records", "order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht"),
+        fetchAll("inventory", "sku,product_name,platform"),
+      ]);
       if (!alive) return;
-      if (or.error) setErr(or.error.message);
       const m = {};
-      (iv.data || []).forEach(r => { if (r.sku && r.product_name) m[r.sku] = r.product_name; });
-      setCnMap(m); setRows(or.data || []); setLoaded(true);
-    });
+      ivRows.forEach(r => { if (r.sku && r.product_name) m[r.sku] = r.product_name; });
+      setCnMap(m); setRows(orRows); setLoaded(true);
+    })();
     return () => { alive = false; };
   }, []);
 
