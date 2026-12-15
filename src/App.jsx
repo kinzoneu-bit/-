@@ -5948,6 +5948,10 @@ function OrderRecords() {
     NOT_AS_DESCRIBED: "与描述不符",
     NOT_COMPATIBLE: "不兼容",
     UNDELIVERABLE_UNKNOWN: "无法投递",
+    UNDELIVERABLE_REFUSED: "拒收未送达",
+    MISSED_ESTIMATED_DELIVERY: "超时未送达",
+    FOUND_BETTER_PRICE: "找到更低价",
+    PART_NOT_COMPATIBLE: "配件不兼容",
     MISSING_PARTS: "缺件",
     SWITCHEROO: "换货",
   };
@@ -6437,7 +6441,7 @@ function OrderRecords() {
                               <Btn on={st === null} onClick={() => setRefDraft(d => { const x = { ...d }; delete x[r.id]; return x; })}>待核</Btn>
                             </>}
                       </div>
-                      <div style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: C.ref }}>{money(loss)}</div>
+                      <div style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: loss > 0 ? C.brand : C.ref }} title={loss > 0 ? "赔付金额超过损失，净额为正（收回）" : ""}>{money(loss)}</div>
                     </div>
                   );
                 })}
