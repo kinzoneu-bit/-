@@ -5952,6 +5952,7 @@ function OrderRecords() {
     MISSED_ESTIMATED_DELIVERY: "超时未送达",
     FOUND_BETTER_PRICE: "找到更低价",
     PART_NOT_COMPATIBLE: "配件不兼容",
+    DAMAGED_BY_CARRIER: "承运商损坏",
     MISSING_PARTS: "缺件",
     SWITCHEROO: "换货",
   };
