@@ -5671,6 +5671,10 @@ function OrderRecords() {
   // 只作用于 platform=amazon；老数据无 platform 字段也视为亚马逊，与上方 view 过滤一致。
   // CD / Mano 继续走原 gpOf/gmOf，口径不动。
   const isAmz = (r) => (r.platform || "amazon") === "amazon";
+  // 亚马逊 FBA 赔偿（2026-12-15 接入）：按 (订单号, SKU) 匹配到的赔付净额 €（负数=冲回）；非亚马逊行恒为 0
+  const REIMB_TYPE = { CustomerReturn: "客户退货赔付", Lost_Warehouse: "仓库丢失赔付", Damaged_Warehouse: "仓库损坏赔付", Reimbursement_Reversal: "赔付冲回", REVERSED: "已冲回" };
+  const reimbOf = (r) => (isAmz(r) && r.reimb_amt !== null && r.reimb_amt !== undefined) ? Number(r.reimb_amt) : 0;
+  const hasReimb = (r) => isAmz(r) && reimbOf(r) !== 0;
   // 每行汇率快照：库里有 fx_snapshot 用真值；否则按币种回退（GBP 绝不套 EUR 汇率）
   const amzRateOf = (r) => {
     const snap = Number(r.fx_snapshot || 0);
@@ -5766,7 +5770,9 @@ function OrderRecords() {
     if (net === null || nullNum(r.landed_cost)) return null;
     const refund = nullNum(r.refund_amt) ? 0 : Number(r.refund_amt);
     const rate = amzRateOf(r);
+    // 亚马逊 FBA 赔偿（如客户退货赔付）计入该行毛利，冲减退款损失（KK 2026-12-15）
     return Number(((net - refund) * rate
+      + reimbOf(r) * rate
       - Number(r.landed_cost) * amzCostQtyOf(r)).toFixed(2));
   };
   // 毛利率分母固定「含税售价 × 汇率快照」，不跟到手¥走
@@ -5924,7 +5930,7 @@ function OrderRecords() {
     : { bg: C.refBg, bar: C.ref, line: "rgba(226,86,76,0.35)" };
   // 未出仓的退款：货还在仓，压根不存在「是否可售」要核实 → 按默认口径(只计费用)，不进待核队列 (KK 2026-11-26)
   const refShipped = (r) => r.refund_shipped === true;
-  const refPending = (r) => isRefund(r) && refShipped(r) && (r.refund_saleable === null || r.refund_saleable === undefined);
+  const refPending = (r) => isRefund(r) && refShipped(r) && !hasReimb(r) && (r.refund_saleable === null || r.refund_saleable === undefined);
   // 退款原因（CD 取 cancellationDetails.reason；亚马逊取 FBA 退货报告的 reason 码）
   const REFUND_REASON = {
     "refund-from-seller": "卖家主动退款",
@@ -5955,13 +5961,16 @@ function OrderRecords() {
     // 亚马逊：钱走财务退款事件、可售性走 FBA 退货报告的 detailed-disposition（自动初判，可人工改）
     if (isAmz(r)) {
       const rq = nullNum(r.refund_qty) ? Number(r.qty || 1) : Number(r.refund_qty);
-      const rule = !refShipped(r)
+      const rule0 = !refShipped(r)
         ? `只退款未退货：货没退回，按 ${rq} 件全损计（退款 + 到仓价）`
         : r.refund_saleable === true
           ? `可售：货退回可再售，只损退款差额，货值冲回（${rq} 件不计成本）`
           : r.refund_saleable === false
             ? `不可售：按 ${rq} 件计货值损失（到仓价×${rq}）+ 未退的 FBA配送费`
             : `待核实：货已出仓、可售性未定，暂按 ${rq} 件计损`;
+      const rule = hasReimb(r)
+        ? `已赔付 ${eur(reimbOf(r))}（${REIMB_TYPE[r.reimb_type] || r.reimb_type || "亚马逊赔偿"}${r.reimb_date ? " · " + r.reimb_date : ""}）：货值按全损计，赔付已冲减损失`
+        : rule0;
       return `${head.join(" · ")} · ${rule}`;
     }
     const lostEur = (r.commission_lost === null || r.commission_lost === undefined) ? null : Number(r.commission_lost);
@@ -5982,6 +5991,8 @@ function OrderRecords() {
     // 是否可售：运营在「退款核实」人工标记；未退款不显示
     if (c.k === "refund_saleable") {
       if (!isRefund(r)) return "—";
+      // 亚马逊已赔付（FBA 赔偿匹配到订单）：损失已冲减，无需再判可售 (KK 2026-12-15)
+      if (hasReimb(r)) return "已赔付";
       // 只退款、货没退回（FBA 退货报告里没有这条）→ 不存在可售问题，按全损计 (KK 2026-12-11)
       if (isAmz(r) && !refShipped(r)) return "未退货";
       if (r.refund_saleable === true) return "可售";
@@ -6239,10 +6250,11 @@ function OrderRecords() {
                   const refRows = view.filter(isRefund);
                   const nYes = refRows.filter(r => r.refund_saleable === true).length;
                   const nNo = refRows.filter(r => r.refund_saleable === false).length;
-                  // 只数「已出仓且未定可售性」的真待核；未退货 / 拒收 / 未出仓不走可售核实，不能算进来 (KK 2026-12-15)
+                  // 只数「已出仓且未定可售性」的真待核；未退货 / 拒收 / 未出仓 / 已赔付不走可售核实 (KK 2026-12-15)
                   const nPend = refRows.filter(refPending).length;
-                  const nSkip = refRows.length - nYes - nNo - nPend;
-                  return <div key={c.k} title={`可售 ${nYes} · 不可售 ${nNo} · 待核实 ${nPend}${nSkip ? ` · 无需核（未退货/拒收/未出仓）${nSkip}` : ""}`}
+                  const nReimb = refRows.filter(hasReimb).length;
+                  const nSkip = refRows.length - nYes - nNo - nPend - nReimb;
+                  return <div key={c.k} title={`可售 ${nYes} · 不可售 ${nNo} · 待核实 ${nPend}${nReimb ? ` · 已赔付 ${nReimb}` : ""}${nSkip ? ` · 无需核（未退货/拒收/未出仓）${nSkip}` : ""}`}
                     style={{ textAlign: "right", color: nPend ? C.watch : C.faint, ...bd }}>{refRows.length ? (nPend ? "待核 " + nPend : "已核完") : "—"}</div>;
                 }
                 // 到仓价列存的是单价，合计必须 × 数量，且不含退款行（退款货值走退款损失）
@@ -6302,7 +6314,7 @@ function OrderRecords() {
                         : c.hl ? (rRef ? C.ref : C.brand)
                         : c.k === "idx" ? C.faint
                         : c.k === "refund" ? (rRef ? C.ref : C.faint)
-                        : c.k === "refund_saleable" ? (!rRef ? C.faint : r.refund_saleable === true ? C.brand : r.refund_saleable === false ? C.ref : C.watch)
+                        : c.k === "refund_saleable" ? (!rRef ? C.faint : hasReimb(r) ? C.brand : r.refund_saleable === true ? C.brand : r.refund_saleable === false ? C.ref : C.watch)
                         // 退款行整体灰化：这单已作废，别让人把它当有效收入读 (KK 2026-12-12)
                         : rRef ? C.sub : C.ink,
                     }}>
@@ -6320,7 +6332,8 @@ function OrderRecords() {
       {showRefAudit && (() => {
         // 亚马逊「只退款未退货」的行不存在可售性问题（货压根没回来），不进这张表，
         // 否则误标「可售」会凭空把货值冲回去 (KK 2026-12-11)
-        const list = view.filter(r => isRefund(r) && (!isAmz(r) || refShipped(r)));
+        // 例外：已匹配到 FBA 赔偿（已赔付）的行要进来展示赔付与冲减 (KK 2026-12-15)
+        const list = view.filter(r => isRefund(r) && (!isAmz(r) || refShipped(r) || hasReimb(r)));
         // 汇率取订单所属月份的 fx_rates，取不到才退回 7.2（KK 2026-11-30）
         const rateOf = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
         const calcLoss = (r, saleable) => {
@@ -6328,11 +6341,13 @@ function OrderRecords() {
           const lost = (r.commission_lost === null || r.commission_lost === undefined)
             ? Number(r.commission_amt || 0) : Number(r.commission_lost);
           const fee = (lost + Number(r.fbc_fee || 0)) * rateOf(r);
-          // 拒收 / 未出仓：只损运费类，货值不计损（KK 2026-11-26）
-          if (r.refund_reason === "shipping-refused" || !refShipped(r)) return -Number(fee.toFixed(2));
-          // 卖家退款：默认全损 = 到仓价 × 件数 + 未退佣金 + FBC配送费；标了「可售」才把货值冲回
+          // 拒收 / 未出仓且无赔偿：只损运费类，货值不计损（KK 2026-11-26）
+          if (r.refund_reason === "shipping-refused") return -Number(fee.toFixed(2));
+          if (!refShipped(r) && !hasReimb(r)) return -Number(fee.toFixed(2));
+          const reimb = reimbOf(r) * rateOf(r);   // 亚马逊 FBA 赔付（€→¥）冲减损失 (KK 2026-12-15)
+          // 卖家退款 / 已赔付：默认全损 = 到仓价 × 件数 + 未退佣金 + FBC配送费；标了「可售」才把货值冲回
           const cost = saleable ? 0 : Number(r.landed_cost || 0) * Number(r.qty || 1);
-          return -Number((cost + fee).toFixed(2));
+          return -Number((cost + fee - reimb).toFixed(2));
         };
         const stateOf = (r) => (refDraft[r.id] === true ? true : (refDraft[r.id] === false ? false : null));
         const pend = list.filter(r => refPending(r) && stateOf(r) === null).length;
@@ -6349,12 +6364,12 @@ function OrderRecords() {
         );
         return (
           <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.62)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 120 }}>
-            <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, width: "min(1080px,95vw)", maxHeight: "88vh", display: "flex", flexDirection: "column", boxShadow: "0 18px 60px rgba(0,0,0,.6)" }}>
+            <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, width: "min(1160px,96vw)", maxHeight: "88vh", display: "flex", flexDirection: "column", boxShadow: "0 18px 60px rgba(0,0,0,.6)" }}>
               <div style={{ padding: "15px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "center", gap: 12 }}>
                 <div style={{ fontSize: 14, fontWeight: 700 }}>退款核实</div>
                 <span style={{ fontSize: 11, color: C.faint, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                  title="卖家退款默认全损（到仓价×件数 + 未退佣金 + FBC配送费），标「可售」才冲回货值；拒收与未出仓只损费用类，与可售无关">
-                  卖家退款默认<b style={{ color: C.ref }}>全损</b>（到仓价×件数＋未退佣金＋FBC配送费），标「可售」才冲回货值；<b style={{ color: C.watch }}>拒收只损费用类</b>，与可售无关
+                  title="卖家退款默认全损（到仓价×件数 + 未退佣金 + FBC配送费），标「可售」才冲回货值；拒收与未出仓只损费用类，与可售无关；亚马逊 FBA 已赔付的按赔付金额冲减损失">
+                  卖家退款默认<b style={{ color: C.ref }}>全损</b>（到仓价×件数＋未退佣金＋FBC配送费），标「可售」才冲回货值；<b style={{ color: C.watch }}>拒收只损费用类</b>，与可售无关；亚马逊<b style={{ color: C.brand }}>已赔付</b>按赔付额冲减
                 </span>
                 <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
                   <div style={{ display: "flex", gap: 4 }}>
@@ -6379,8 +6394,8 @@ function OrderRecords() {
                 </div>
               </div>
               <div style={{ overflow: "auto", flex: 1 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "86px 150px 100px 76px 118px 62px 86px 92px 158px 92px", background: "#1f3a68", color: "#fff", fontSize: 11, fontWeight: 600, position: "sticky", top: 0, zIndex: 1 }}>
-                  {["日期", "订单号", "产品", "退款€", "退款原因", "已出库", "到仓价¥", "费用¥", "货是否可售", "净损失¥"].map(h => (
+                <div style={{ display: "grid", gridTemplateColumns: "78px 142px 96px 70px 104px 52px 82px 84px 78px 152px 90px", background: "#1f3a68", color: "#fff", fontSize: 11, fontWeight: 600, position: "sticky", top: 0, zIndex: 1 }}>
+                  {["日期", "订单号", "产品", "退款€", "退款原因", "已出库", "到仓价¥", "费用¥", "赔付", "货是否可售", "净损失¥"].map(h => (
                     <div key={h} style={{ padding: "8px 8px", borderRight: "1px solid rgba(255,255,255,.12)" }}>{h}</div>
                   ))}
                 </div>
@@ -6396,7 +6411,7 @@ function OrderRecords() {
                   const fee = (Number(r.service_fee || 0) + Number(r.fbc_fee || 0)) * rateOf(r);
                   const loss = calcLoss(r, st === true);
                   return (
-                    <div key={r.id} style={{ display: "grid", gridTemplateColumns: "86px 150px 100px 76px 118px 62px 86px 92px 158px 92px", fontSize: 11, borderBottom: `1px solid ${C.line}`, background: (refPending(r) && st === null) ? "rgba(226,86,76,.07)" : (i % 2 ? C.bg : "transparent") }}>
+                    <div key={r.id} style={{ display: "grid", gridTemplateColumns: "78px 142px 96px 70px 104px 52px 82px 84px 78px 152px 90px", fontSize: 11, borderBottom: `1px solid ${C.line}`, background: (refPending(r) && st === null) ? "rgba(226,86,76,.07)" : (i % 2 ? C.bg : "transparent") }}>
                       <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, color: C.sub }}>{(r.order_date || "").slice(5)}</div>
                       <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis" }} title={r.order_no}>{r.order_no}</div>
                       <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, color: C.sub, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.product || ""}>{cnMap[r.plat_sku] || r.product || "—"}</div>
@@ -6405,8 +6420,14 @@ function OrderRecords() {
                       <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, color: r.refund_shipped ? C.ref : C.faint }}>{r.refund_shipped ? "是" : "否"}</div>
                       <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, textAlign: "right", color: C.sub }}>{r.landed_cost ? money(r.landed_cost) : "—"}</div>
                       <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, textAlign: "right", color: C.sub }}>{fee ? money(fee) : "—"}</div>
-                      <div style={{ padding: "6px 8px", borderRight: `1px solid ${C.line}`, display: "flex", gap: 4 }}>
-                        {r.refund_reason === "shipping-refused"
+                      <div style={{ padding: "7px 8px", borderRight: `1px solid ${C.line}`, textAlign: "right", fontWeight: hasReimb(r) ? 700 : 400, color: hasReimb(r) ? (reimbOf(r) > 0 ? C.brand : C.ref) : C.faint }}
+                        title={hasReimb(r) ? `${REIMB_TYPE[r.reimb_type] || r.reimb_type || "亚马逊赔偿"}${r.reimb_date ? " · " + r.reimb_date : ""}` : ""}>
+                        {hasReimb(r) ? `${reimbOf(r) > 0 ? "+" : ""}${eur(reimbOf(r))}` : "—"}
+                      </div>
+                      <div style={{ padding: "6px 8px", borderRight: `1px solid ${C.line}`, display: "flex", gap: 4, alignItems: "center" }}>
+                        {hasReimb(r)
+                          ? <span style={{ fontSize: 11, color: C.brand, fontWeight: 700 }} title={`${REIMB_TYPE[r.reimb_type] || r.reimb_type || "亚马逊赔偿"}，已冲减损失`}>已赔付</span>
+                          : r.refund_reason === "shipping-refused"
                           ? <span style={{ fontSize: 11, color: C.watch }}>拒收 · 只损运费</span>
                           : !refShipped(r)
                           ? <span style={{ fontSize: 11, color: C.faint }} title="货没出仓，货值不计损，按默认口径">未出仓 · 默认</span>
