@@ -5744,6 +5744,10 @@ function OrderRecords() {
     return Math.max(qty - rq, 0);
   };
   const amzGpOf = (r) => {
+    // KK 2026-12-15：FBA 配送费还没出（service_fee 为空）→ 毛利/毛利率先空着，不统计。
+    // 缺 FBA 费按 0 算会把毛利虚高，等 SP-API 财务事件回写后自动恢复真值；
+    // 「到手」列仍按原扣款链显示（只空毛利/毛利率两列）。
+    if (amzFbaFeeOf(r) === null) return null;
     const net = amzNetEurOf(r);
     if (net === null || nullNum(r.landed_cost)) return null;
     const refund = nullNum(r.refund_amt) ? 0 : Number(r.refund_amt);
@@ -6028,6 +6032,8 @@ function OrderRecords() {
   // 毛利率 = 毛利总额 ÷ 营业额总额，一次相除。不做逐行平均、不做分层加权（KK 2026-11-26 定）
   // Mano 行走 gpOf/convOf（佣金预估），CD 行走库值，两者在这里合流 — KK 2026-12-03
   const gpSum = view.reduce((s, r) => s + Number(gpOf(r) || 0), 0);
+  // 参与毛利统计的行数（FBA 费没出的亚马逊行已被 amzGpOf 置空）— 全空时汇总显示「—」而不是 ¥0.00
+  const gpRowCnt = view.filter(r => gpOf(r) !== null).length;
   const convSum = view.reduce((s, r) => (isRefund(r) ? s : s + (isAmz(r) ? Number(amzConvOf(r) || 0) : convOf(r))), 0);
   // 到手合计：亚马逊走扣款链 amzNetEurOf（库 net_revenue 空），CD/Mano 走 netEurOf
   const netEurSum = view.reduce((s, r) => isRefund(r) ? s
@@ -6045,7 +6051,11 @@ function OrderRecords() {
       ? Number(r.converted) / Number(r.net_revenue) : fxAvg;
   // 亚马逊分母固定「售价 × 该行汇率快照」，CD/Mano 沿用逐行实际汇率
   const ttcCny = view.reduce((s, r) => isRefund(r) ? s : s + Number(r.revenue_ttc || 0) * rowFx(r), 0);
-  const gmPct = ttcCny > 0 ? gpSum / ttcCny : null;
+  // 毛利率分母 KK 2026-12-15：FBA 费没出的亚马逊行毛利不统计，其营业额也要从分母剔除，
+  // 否则分子少、分母多 → 毛利率被摊薄；顶部「营业额」仍按全量显示，只有毛利率用这个同口径分母。
+  const gmCny = view.reduce((s, r) => (isRefund(r) || (isAmz(r) && amzFbaFeeOf(r) === null))
+    ? s : s + Number(r.revenue_ttc || 0) * rowFx(r), 0);
+  const gmPct = (gpRowCnt > 0 && gmCny > 0) ? gpSum / gmCny : null;
   // 到仓价合计 = 单价 × 数量，只算没退款的行（退款行的货值已体现在退款损失里，重复加会虚增成本）
   const costSum = view.reduce((s, r) => (isRefund(r) ? s : s + Number(r.landed_cost || 0) * Number(r.qty || 1)), 0);
   // 退款费用条只有亚马逊视图才有
@@ -6120,8 +6130,8 @@ function OrderRecords() {
           <span title="客户实付含税售价 × 各行汇率快照之和；亚马逊分母固定为售价口径" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             营业额 {money(ttcCny)}
           </span>
-          <span title="亚马逊：(到手−退款)×汇率 − 到仓价×数量×汇率（取不到留空）；CD/Mano：沿用原口径" style={{ fontSize: 12, color: gpSum < 0 ? C.ref : C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${gpSum < 0 ? C.ref : C.line}` }}>
-            毛利 {money(gpSum)}
+          <span title="亚马逊：FBA 配送费未回写的行毛利留空、不统计；已齐的按 (到手−退款)×汇率 − 到仓价×数量×汇率；CD/Mano：沿用原口径" style={{ fontSize: 12, color: gpSum < 0 ? C.ref : C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${gpSum < 0 ? C.ref : C.line}` }}>
+            毛利 {gpRowCnt > 0 ? money(gpSum) : "—"}
           </span>
           <span title="毛利率 = 毛利总额 ÷ 营业额总额（一次相除，不逐行平均）" style={{ fontSize: 12, color: (gmPct !== null && gmPct < 0) ? C.ref : C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
             毛利率 {gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}
@@ -6230,7 +6240,8 @@ function OrderRecords() {
                     : sumOK(c.k);
                   // 合计毛利为负同样标红 —— 但合计是「总体」不是单个产品，不加淡红底，只换字色
                   const negSumGp = c.k === "gross_profit" && Number(v) < 0;
-                  return <div key={c.k} style={{ textAlign: "right", color: negSumGp ? C.ref : (c.hl ? C.brand : C.ink), ...bd }}>{c.t === "eur" ? eur(v) : money(v)}</div>;
+                  const noGp = c.k === "gross_profit" && gpRowCnt === 0;
+                  return <div key={c.k} style={{ textAlign: "right", color: negSumGp ? C.ref : (c.hl ? C.brand : C.ink), ...bd }}>{noGp ? "—" : (c.t === "eur" ? eur(v) : money(v))}</div>;
                 }
                 return <div key={c.k} style={bd} />;
               })}
