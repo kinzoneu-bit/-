@@ -5362,7 +5362,7 @@ function OrderSummary() {
     };
     (async () => {
       const [orRows, ivRows] = await Promise.all([
-        fetchAll("order_records", "order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht"),
+        fetchAll("order_records", "order_date,order_no,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht"),
         fetchAll("inventory", "sku,product_name,platform"),
       ]);
       if (!alive) return;
@@ -5385,6 +5385,8 @@ function OrderSummary() {
   // 直发单（Seller 模式）SKU 与真实商品不符，已整体剔出核算 — KK 2026-12-07
   const view = rows.filter(r => {
     if (r.pnl_exclude) return false;
+    // FBA 移除/移仓单（S01-/S02-/S03- 等非数字订单号）不是真实出售，与订单明细页一致剔出 — KK 2026-12-15
+    if ((r.platform || "amazon") === "amazon" && r.order_no && !/^\d/.test(String(r.order_no))) return false;
     if (plat && (r.platform || "amazon") !== plat) return false;
     if (account && (r.store || "") !== account) return false;
     const day = String(r.order_date || "").slice(0, 10);
