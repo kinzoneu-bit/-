@@ -13710,14 +13710,13 @@ const ADX_CSS = `
 .adx .close{font-size:22px;line-height:1;border:0;color:var(--sub)}
 .adx .adx-ov{position:fixed;inset:0;background:#152a4780;z-index:900;display:flex}
 .adx .adx-ov.center{align-items:center;justify-content:center;padding:16px}
-/* 详情内联展开: 左列表 + 右详情并排，不遮罩不弹出 (KK 2026-12-16) */
-.adx .adx-split{display:flex;align-items:stretch;gap:12px}
-.adx .adx-split #view{flex:1 1 auto;min-width:0;transition:flex-basis .18s ease}
-.adx .adx-split.with-detail #view{flex:0 0 46%;min-width:330px}
-.adx .adx-drawer{flex:1 1 54%;min-width:0;max-width:100%;align-self:stretch;background:#f3f6fb;overflow:auto;border:1px solid var(--line);border-radius:11px;box-shadow:inset 0 1px 3px #1229430a}
+/* 详情在点击行下方整行展开，不遮罩不弹出 (KK 2026-12-16) */
+.adx .adx-inline-detail>td{padding:0;background:#f3f6fb;border-bottom:1px solid var(--line);white-space:normal}
+.adx .adx-drawer{width:100%;max-width:100%;min-width:0;background:#f3f6fb;border:0;border-radius:0;box-shadow:inset 0 1px 3px #1229430a}
 .adx .fold-tri{border:0;background:transparent;color:var(--teal);font-size:15px;line-height:1;padding:4px 7px;min-height:0;border-radius:6px;font-weight:700}
 .adx .fold-tri:hover{background:#e5f6f3}
-.adx .row-tri{display:inline-block;width:13px;color:var(--teal);font-size:12px;font-weight:700;margin-right:2px}
+.adx .row-tri{display:inline-block;width:15px;border:0;background:transparent;color:var(--teal);font-size:12px;font-weight:700;margin-right:2px;padding:0;cursor:pointer}
+.adx .row-tri:hover{color:#005c55}
 .adx .adx-dhead{position:sticky;top:0;z-index:5;background:white;padding:16px 20px 11px;border-bottom:1px solid var(--line)}
 .adx .adx-dhead h2{font-size:19px}
 .adx .adx-dhead .tabs{margin-top:12px}
@@ -13898,7 +13897,7 @@ function AdAnalysisPage() {
   const reviewOf = (x) => logsFor(x).find(a => a.product === x.id && a.review)?.review || x.plan?.review;
   const who = (x) => { const s = shopsMap.get(x.shop); return (s ? s.name + " · " : "") + (ADX_FLAG[x.site] || x.site); };
   const prodCell = (x) => (
-    <><span className="row-tri" title={selId === x.id ? "收起详情" : "展开右侧详情"}>{selId === x.id ? "▼" : "▶"}</span><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
+    <><button type="button" className="row-tri" title={selId === x.id ? "收起详情" : "展开下方详情"} aria-label={selId === x.id ? "收起详情" : "展开下方详情"} onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{selId === x.id ? "▼" : "▶"}</button><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
   );
 
   const exportLogs = (logs) => {
@@ -13955,19 +13954,27 @@ function AdAnalysisPage() {
             <tr>{cols.map((t, j) => <th key={j} className={opts.nums?.includes(j) ? "num" : ""}>{t}</th>)}</tr>
           </thead>
           <tbody>
-            {rows.map((row, i) => (
-              <tr key={opts.keys ? opts.keys[i] : i} className={opts.keys ? "pick" : undefined}
-                onClick={opts.keys && opts.onOpen ? () => opts.onOpen(opts.keys[i]) : undefined}>
-                {row.map((v, j) => (
-                  <td key={j} className={opts.nums?.includes(j) ? "num" : opts.wrap?.includes(j) ? "wrap" : ""}>{v}</td>
-                ))}
-              </tr>
-            ))}
+            {rows.map((row, i) => {
+              const key = opts.keys ? opts.keys[i] : i;
+              const extra = opts.detailRow ? opts.detailRow(key) : null;
+              return (
+                <React.Fragment key={key}>
+                  <tr className={opts.keys ? "pick" : undefined}
+                    onClick={opts.keys && opts.onOpen ? () => opts.onOpen(key) : undefined}>
+                    {row.map((v, j) => (
+                      <td key={j} className={opts.nums?.includes(j) ? "num" : opts.wrap?.includes(j) ? "wrap" : ""}>{v}</td>
+                    ))}
+                  </tr>
+                  {extra ? <tr className="adx-inline-detail"><td colSpan={cols.length}>{extra}</td></tr> : null}
+                </React.Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
     );
   };
+  const detailRow = (key) => (sel && key === sel.id ? buildDetail(sel) : null);
   const tile = (label, val, note, key) => (
     <div className="tile" key={key}>
       <div className="label"><i className="dot" />{label}</div>
@@ -14175,7 +14182,7 @@ function AdAnalysisPage() {
             <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>查看 ›</button>,
           ];
         }),
-        { keys: rows.map(x => x.id), onOpen: id => showProduct(id), nums: [2, 3, 4, 5, 6, 7, 8, 9, 10] }
+        { keys: rows.map(x => x.id), onOpen: id => showProduct(id), detailRow, nums: [2, 3, 4, 5, 6, 7, 8, 9, 10] }
       );
     } else {
       const periods = adxRange(snapshot.windows.prev) + " → " + adxRange(snapshot.windows.now);
@@ -14200,7 +14207,7 @@ function AdAnalysisPage() {
                 <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
               ];
             }),
-            { keys: rows.map(x => x.id), onOpen: id => showProduct(id), nums: [6, 7], empty: "这组筛选条件下没有对应商品。" }
+            { keys: rows.map(x => x.id), onOpen: id => showProduct(id), detailRow, nums: [6, 7], empty: "这组筛选条件下没有对应商品。" }
           )}
         </>
       );
@@ -14235,7 +14242,7 @@ function AdAnalysisPage() {
               adxNum(x.stock?.goal), adxTime(reviewOf(x)), x.plan?.check || "",
               <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
             ]),
-            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), wrap: [6] }
+            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), detailRow, wrap: [6] }
           )}
         </section>
       );
@@ -14254,7 +14261,7 @@ function AdAnalysisPage() {
                 <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
               ];
             }),
-            { keys: plist.map(x => x.id), onOpen: id => showProduct(id) }
+            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), detailRow }
           )}
         </section>
         <section>
@@ -14327,11 +14334,10 @@ function AdAnalysisPage() {
     </section>
   ) : null;
 
-  let drawer = null;
-  if (sel) {
-    const p = shopsMap.get(sel.shop)?.platform;
-    const rs = curFacts(sel);
-    const others = items.filter(y => y.code === sel.code && y.shop === sel.shop);
+  const buildDetail = (x) => {
+    const p = shopsMap.get(x.shop)?.platform;
+    const rs = curFacts(x);
+    const others = items.filter(y => y.code === x.code && y.shop === x.shop);
     const tabs = p === "amazon" ? ["复查依据", "每日表现", "广告活动", "搜索词", "调整记录"]
       : p === "cd" ? ["清货复查", "调整记录"] : ["归因复核", "广告活动", "调整记录"];
     const tab = Math.min(detailTab, tabs.length - 1);
@@ -14341,44 +14347,44 @@ function AdAnalysisPage() {
         <section>
           <div className="flex heading"><h2>调整与复查记录</h2></div>
           <small>历史档案可能包含同一产品组的记录。以最新确认的实际操作为准。</small>
-          {renderRecords(logsFor(sel))}
+          {renderRecords(logsFor(x))}
         </section>
       );
     } else if (p === "cd") {
-      body = <>{renderStock(sel)}{renderPlan(sel)}</>;
+      body = <>{renderStock(x)}{renderPlan(x)}</>;
     } else if (tab === 0) {
-      body = <>{p === "amazon" ? renderBusiness(sel) : null}{renderPlan(sel)}{renderGridMetrics(adxTotal(rs), sel.currency)}</>;
+      body = <>{p === "amazon" ? renderBusiness(x) : null}{renderPlan(x)}{renderGridMetrics(adxTotal(rs), x.currency)}</>;
     } else {
-      body = <>{renderGridMetrics(adxTotal(rs), sel.currency)}{p === "amazon" && tab === 1 ? renderTrend(sel, rs) : renderBreakdown(sel, rs, tab === 3)}</>;
+      body = <>{renderGridMetrics(adxTotal(rs), x.currency)}{p === "amazon" && tab === 1 ? renderTrend(x, rs) : renderBreakdown(x, rs, tab === 3)}</>;
     }
-    drawer = (
+    return (
       <aside className="adx-drawer">
-          <div className="adx-dhead">
-            <div className="flex">
-              <button type="button" className="fold-tri" onClick={() => setSelId(null)} title="收起详情" aria-label="收起详情">◀</button>
-              <div>
-                <h2>{sel.name}</h2>
-                <small>{shopsMap.get(sel.shop)?.name} · {sel.code}　{adxTime(fromDate)} – {adxTime(toDate)}</small>
-              </div>
-              {canWrite && <button type="button" className="primary push" onClick={openEditor}>＋ 记一次调整</button>}
-              <button type="button" className={"close" + (canWrite ? "" : " push")} onClick={() => setSelId(null)} aria-label="关闭详情">×</button>
+        <div className="adx-dhead">
+          <div className="flex">
+            <button type="button" className="fold-tri" onClick={() => setSelId(null)} title="收起详情" aria-label="收起详情">▲</button>
+            <div>
+              <h2>{x.name}</h2>
+              <small>{shopsMap.get(x.shop)?.name} · {x.code}　{adxTime(fromDate)} – {adxTime(toDate)}</small>
             </div>
-            <div className="tabs">
-              {others.map(y => (
-                <button type="button" key={y.id} className={y.id === sel.id ? "active" : ""}
-                  onClick={() => showProduct(y.id, tab === 0 && !y.plan ? 1 : tab)}>{ADX_FLAG[y.site] || y.site}</button>
-              ))}
-            </div>
-            <div className="tabs">
-              {tabs.map((n, i) => (
-                <button type="button" key={n} className={i === tab ? "active" : ""} onClick={() => { setDetailTab(i); setTermQ(""); }}>{n}</button>
-              ))}
-            </div>
+            {canWrite && <button type="button" className="primary push" onClick={openEditor}>＋ 记一次调整</button>}
+            <button type="button" className={"close" + (canWrite ? "" : " push")} onClick={() => setSelId(null)} aria-label="关闭详情">×</button>
           </div>
-          <div className="adx-dbody">{body}</div>
+          <div className="tabs">
+            {others.map(y => (
+              <button type="button" key={y.id} className={y.id === x.id ? "active" : ""}
+                onClick={() => showProduct(y.id, tab === 0 && !y.plan ? 1 : tab)}>{ADX_FLAG[y.site] || y.site}</button>
+            ))}
+          </div>
+          <div className="tabs">
+            {tabs.map((n, i) => (
+              <button type="button" key={n} className={i === tab ? "active" : ""} onClick={() => { setDetailTab(i); setTermQ(""); }}>{n}</button>
+            ))}
+          </div>
+        </div>
+        <div className="adx-dbody">{body}</div>
       </aside>
     );
-  }
+  };
 
   const helpModal = infoOpen ? (
     <div className="adx-ov center" onClick={() => setInfoOpen(false)}>
@@ -14463,26 +14469,23 @@ function AdAnalysisPage() {
             <button type="button" onClick={resetFilters}>重置</button>
           </div>
         </section>
-        <div className={"adx-split" + (sel ? " with-detail" : "")}>
-          <div id="view">
-            {mode === "shops" ? renderShops() : (
-              <>
-                {info}
-                {mode === "logs" ? renderLogs() : list.length === 0 ? (
-                  <section>
-                    <div className="flex heading"><h2>当前筛选</h2></div>
-                    <div className="empty">没有匹配的商品。可重置筛选或查看历史记录。</div>
-                  </section>
-                ) : (
-                  <>
-                    {renderStats(list)}
-                    {plat === "amazon" ? renderProductTable(list) : renderOther(list)}
-                  </>
-                )}
-              </>
-            )}
-          </div>
-          {drawer}
+        <div id="view">
+          {mode === "shops" ? renderShops() : (
+            <>
+              {info}
+              {mode === "logs" ? renderLogs() : list.length === 0 ? (
+                <section>
+                  <div className="flex heading"><h2>当前筛选</h2></div>
+                  <div className="empty">没有匹配的商品。可重置筛选或查看历史记录。</div>
+                </section>
+              ) : (
+                <>
+                  {renderStats(list)}
+                  {plat === "amazon" ? renderProductTable(list) : renderOther(list)}
+                </>
+              )}
+            </>
+          )}
         </div>
         {helpModal}
         {editorModal}
