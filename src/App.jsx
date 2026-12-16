@@ -5406,7 +5406,7 @@ function OrderSummary() {
   const bySku = {};
   view.forEach(r => {
     const key = r.plat_sku || r.sku || "(无SKU)";
-    const e = bySku[key] || (bySku[key] = { key, name: cnMap[key] || r.product || key, sales: 0, returns: 0, revenue: 0, gp: 0 });
+    const e = bySku[key] || (bySku[key] = { key, name: cnMap[key] || r.product || key, sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
     if (!e.name || e.name === key) e.name = cnMap[key] || r.product || key;
     const q = Number(r.qty || 0);
     const gp = Number(r.gross_profit || 0);
@@ -5415,7 +5415,10 @@ function OrderSummary() {
   });
   const list = Object.values(bySku).sort((a, b) => b.sales - a.sales || b.revenue - a.revenue);
   const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
-    revenue: t.revenue + x.revenue, gp: t.gp + x.gp }), { sales: 0, returns: 0, revenue: 0, gp: 0 });
+    revenue: t.revenue + x.revenue, gp: t.gp + x.gp, ad: t.ad + x.ad }), { sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
+  // 广告费暂为占位（无单品级数据源）：净利 = 毛利 − 广告费，当前广告费=0 → 净利=毛利。
+  // 数据源接入后只需给每行 e.ad 赋值，净利与合计自动跟着扣。— KK 2026-12-16
+  const net = (x) => Number(x.gp || 0) - Number(x.ad || 0);
   const margin = (gp, rev) => rev > 0 ? gp / rev : null;
   // 跨月退款提示 (KK 2026-12-11 定「保持追溯」口径)：
   // 退款信息回写原订单行，order_date 不动 → 退货数与退款损失都算在订单发生月，
@@ -5434,12 +5437,13 @@ function OrderSummary() {
   const yuan = (v) => (v < 0 ? "-¥" : "¥") + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pct = (v) => v === null ? "—" : (v * 100).toFixed(2) + "%";
 
-  const GRID = "minmax(150px,1.5fr) 120px 78px 78px 126px 126px 84px";
+  const GRID = "minmax(150px,1.5fr) 120px 78px 78px 126px 126px 84px 110px 126px";
   const th = { padding: "9px 8px", color: "#fff", fontWeight: 600, fontSize: 11, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = (i, align) => ({ padding: "8px 8px", fontSize: 11, lineHeight: 1.6, fontVariantNumeric: "tabular-nums",
     textAlign: align || "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
     background: i % 2 ? C.bg : "transparent", borderRight: `1px solid ${C.line}` });
-  const COLS = [["产品", "left"], ["SKU", "left"], ["销售量", "right"], ["退货数", "right"], ["营业额¥", "right"], ["毛利¥", "right"], ["毛利率", "right"]];
+  const COLS = [["产品", "left"], ["SKU", "left"], ["销售量", "right"], ["退货数", "right"], ["营业额¥", "right"], ["毛利¥", "right"], ["毛利率", "right"],
+    ["广告费¥", "right"], ["产品净利润¥", "right"]];
 
   return (
     <div>
@@ -5488,9 +5492,12 @@ function OrderSummary() {
         </div>
       ) : (
         <div style={{ border: `1px solid ${C.line}`, borderRadius: 10, overflow: "auto" }}>
-          <div style={{ minWidth: 862 }}>
+          <div style={{ minWidth: 1098 }}>
             <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
-              {COLS.map(([l]) => <div key={l} style={th}>{l}</div>)}
+              {COLS.map(([l]) => <div key={l} style={th} title={
+                l === "广告费¥" ? "广告费暂无单品级数据源，当前为占位（显示 —）。口径定为：产品净利润 = 毛利 − 广告费，数据源接入后自动扣减 — KK 2026-12-16"
+                  : l === "产品净利润¥" ? "产品净利润 = 毛利 − 广告费。当前广告费未接入（按0），故等于毛利" : undefined
+              }>{l}</div>)}
             </div>
             {/* 合计行：毛利率 = 毛利合计÷营业额合计，一次相除，不逐行平均 — KK 2026-11-26 定 */}
             <div style={{ display: "grid", gridTemplateColumns: GRID, background: C.panel2, fontSize: 11, fontWeight: 700,
@@ -5502,6 +5509,8 @@ function OrderSummary() {
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink, fontVariantNumeric: "tabular-nums" }}>{yuan(total.revenue)}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.brand, fontVariantNumeric: "tabular-nums" }}>{yuan(total.gp)}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.brand, fontVariantNumeric: "tabular-nums" }} title="毛利合计 ÷ 营业额合计">{pct(margin(total.gp, total.revenue))}</div>
+              <div style={{ padding: "10px 8px", textAlign: "right", color: C.faint, fontVariantNumeric: "tabular-nums" }} title="广告费暂无单品级数据源，占位">—</div>
+              <div style={{ padding: "10px 8px", textAlign: "right", color: net(total) < 0 ? C.ref : C.brand, fontVariantNumeric: "tabular-nums" }} title="产品净利润合计 = 毛利合计 − 广告费合计（当前广告费=0）">{yuan(net(total))}</div>
             </div>
             {list.map((x, i) => (
               <div key={x.key} style={{ display: "grid", gridTemplateColumns: GRID, borderBottom: `1px solid ${C.line}` }} title={`${x.name}（${scope}）`}>
@@ -5512,6 +5521,8 @@ function OrderSummary() {
                 <div style={td(i, "right")}>{yuan(x.revenue)}</div>
                 <div style={{ ...td(i, "right"), color: x.gp < 0 ? C.ref : C.ink }}>{yuan(x.gp)}</div>
                 <div style={{ ...td(i, "right"), color: margin(x.gp, x.revenue) !== null && margin(x.gp, x.revenue) < 0 ? C.ref : C.ink }}>{pct(margin(x.gp, x.revenue))}</div>
+                <div style={{ ...td(i, "right"), color: C.faint }} title="广告费暂无单品级数据源，占位">—</div>
+                <div style={{ ...td(i, "right"), color: net(x) < 0 ? C.ref : C.ink }} title="产品净利润 = 毛利 − 广告费（当前广告费=0）">{yuan(net(x))}</div>
               </div>
             ))}
           </div>
