@@ -734,7 +734,7 @@ export default function App() {
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
         {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
-        {tab === "adanalysis" && <PromoConfigTable page="adanalysis" />}
+        {tab === "adanalysis" && <PromoConfigTable page="adanalysis" storeScoped />}
         {tab === "score" && <PromoConfigTable page="score" />}
         {tab === "ordersummary" && <OrderSummary />}
         {tab === "opsfee" && <OpsFee />}
@@ -6671,9 +6671,12 @@ function AsinLifecycle() {
 //   title/subtitle = 页头; blocks = 有序区块 [table|note|kpi], 支持整行/半行排版
 //   columns/rows = 第一个表格区块的兼容镜像; 老数据无 blocks 时自动生成一个表格区块
 // 可写: admin + fr + cd_promotion(诗琪); 其余只读。改动先进待提交 → 确认提交(密码) → 入库
-function PromoConfigTable({ page }) {
+function PromoConfigTable({ page, storeScoped }) {
   const [role, setRole] = useState(null);
   const [plat, setPlat] = useState("amz");   // 平台维度: amz / cd / mano，各平台各一份页面配置
+  // 店铺维度 (KK 2026-12-16)：仅 storeScoped 页（广告分析）启用，按「全部店铺 + 该平台店铺」两级切换
+  //   "" = 全部店铺（原汇总配置），具体店名 = 该店单独一份配置；口径与库存统计/订单明细一致
+  const [store, setStore] = useState("");
   const [cfg, setCfg] = useState(null);
   const [draft, setDraft] = useState(null);
   const [err, setErr] = useState(null);
@@ -6726,16 +6729,18 @@ function PromoConfigTable({ page }) {
 
   const load = async () => {
     setBusy(true); setErr(null);
-    const { data, error } = await supabase.from("promo_page_data").select("*").eq("page", page).eq("platform", plat).maybeSingle();
+    let q = supabase.from("promo_page_data").select("*").eq("page", page).eq("platform", plat);
+    if (storeScoped) q = q.eq("store", store);
+    const { data, error } = await q.maybeSingle();
     if (error) { setErr(String(error.message || error)); setBusy(false); return; }
-    const c = data || { page, platform: plat, title: page, subtitle: "", columns: [], rows: [], blocks: [] };
+    const c = data || { page, platform: plat, store, title: storeScoped ? (store || "全部店铺") : page, subtitle: "", columns: [], rows: [], blocks: [] };
     const norm = { ...c, blocks: blocksOf(c) };
     setCfg(norm);
     setDraft({ title: norm.title || "", subtitle: norm.subtitle || "", blocks: norm.blocks });
     setImpRows(null); setImpTarget("");
     setBusy(false);
   };
-  useEffect(() => { load(); }, [page, plat]);
+  useEffect(() => { load(); }, [page, plat, store]);
 
   const dirty = useMemo(() => {
     if (!cfg || !draft) return false;
@@ -6826,11 +6831,14 @@ function PromoConfigTable({ page }) {
     if (pwd !== "852963") { setErr("密码不对"); return; }
     setBusy(true); setErr(null);
     const first = draft.blocks.find(b => b.type === "table") || { columns: [], rows: [] };
-    const { error } = await supabase.from("promo_page_data").upsert({
+    const row = {
       page, platform: plat, title: draft.title, subtitle: draft.subtitle, blocks: draft.blocks,
       columns: first.columns || [], rows: first.rows || [],
       updated_at: new Date().toISOString(),
-    }, { onConflict: "page,platform" });
+    };
+    if (storeScoped) row.store = store;   // 按店铺分开存：store="" 存汇总，具体店名存各店
+    const { error } = await supabase.from("promo_page_data").upsert(row,
+      { onConflict: storeScoped ? "page,platform,store" : "page,platform" });
     setBusy(false);
     if (error) { setErr(String(error.message || error)); return; }
     setConfirm(false); setPwd(""); await load();
@@ -6842,10 +6850,23 @@ function PromoConfigTable({ page }) {
   const tinyBtn = { ...inp, cursor: "pointer", padding: "4px 9px" };
   const TYPE_LABEL = { table: "数据表格", note: "文字方框", kpi: "指标卡" };
   const PLATS = [{ k: "amz", l: "amazon" }, { k: "cd", l: "cdiscount" }, { k: "mano", l: "manomano" }];
+  // 店铺口径与库存统计/订单明细一致：PLAT_ACCOUNTS(amazon=OPS_FIXED_STORES, cdiscount=梦想, manomano=飞鸟)
+  const STORE_BY_PLAT = {
+    amz: ["", ...OPS_FIXED_STORES],
+    cd: ["", ...PLAT_ACCOUNTS.cdiscount],
+    mano: ["", ...PLAT_ACCOUNTS.manomano],
+  };
+  const curStores = STORE_BY_PLAT[plat] || [""];
   const switchPlat = (v) => {
     if (v === plat) return;
     if (dirty && !window.confirm("当前平台还有未提交的改动，切换平台会丢弃这些改动，继续？")) return;
     setPlat(v);
+    if (storeScoped) setStore("");   // 切平台回到「全部店铺」，避免残留上一平台的店名
+  };
+  const switchStore = (v) => {
+    if (v === store) return;
+    if (dirty && !window.confirm("当前店铺还有未提交的改动，切换店铺会丢弃这些改动，继续？")) return;
+    setStore(v);
   };
 
   const renderBlock = (b) => (
@@ -6969,13 +6990,19 @@ function PromoConfigTable({ page }) {
             style={{ fontSize: 12, fontWeight: 700, color: "#fff", background: C.brand, border: "none", borderRadius: 7, padding: "5px 10px", cursor: "pointer", outline: "none" }}>
             {PLATS.map(p => <option key={p.k} value={p.k} style={{ color: "#1b1b1b", background: "#fff" }}>{p.l}</option>)}
           </select>
-          {canEdit ? (
+          {/* 店铺维度 (KK 2026-12-16)：广告分析页去掉固定标题，改为店铺下拉；其余页保留标题 */}
+          {storeScoped ? (
+            <select value={store} onChange={e => switchStore(e.target.value)} title="选择店铺：每个店铺一份独立的页面配置"
+              style={{ ...inp, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+              {curStores.map(s => <option key={s} value={s}>{s === "" ? "全部店铺" : s}</option>)}
+            </select>
+          ) : canEdit ? (
             <input value={draft.title} onChange={e => setMeta("title", e.target.value)} style={{ ...inp, fontSize: 15, fontWeight: 700, border: "none", background: "transparent", padding: 0, width: 220 }} />
           ) : (
             <span style={{ fontSize: 15, fontWeight: 700 }}>{draft.title}</span>
           )}
           <span style={{ fontSize: 11, color: C.faint }}>
-            {canEdit ? "标题/说明可直接改 · 区块可增删上下移、整行/半行 · 改完底部提交" : "只读"}
+            {canEdit ? (storeScoped ? "各店铺独立配置 · 区块可增删上下移、整行/半行 · 改完底部提交" : "标题/说明可直接改 · 区块可增删上下移、整行/半行 · 改完底部提交") : "只读"}
           </span>
           <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>
             {draft.blocks.length} 个区块 · {canEdit ? "可设计" : "只读"}
