@@ -688,7 +688,7 @@ export default function App() {
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
           ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
           // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
+          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["skumap", "SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
           ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
           // 库存对账: 库存减少 vs 订单出单，运营/财务/供应链可见 — KK 2026-11-26 定
           ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
@@ -731,6 +731,7 @@ export default function App() {
         {tab === "shipments" && <Shipments />}
         {tab === "inventory" && <InventoryStats />}
         {tab === "stockrecon" && <StockRecon />}
+        {tab === "skumap" && <SkuMapping />}
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
         {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
@@ -10216,6 +10217,164 @@ function LegacyCostBook({ plat, month }) {
 // ═══════════════ 库存对账：每天库存减少 vs 当天订单出单（KK 2026-11-26） ═══════════════
 // 数据链：cd_sync 拉库存/订单 → push_cd_to_west 写 inventory → cd_recon 存快照+对账
 // 判定：可卖量减少 = 订单件数 → 一致；少减 = 有入库/退货回仓（不算异常）；多减 = 需人工核对
+// ═══════════════ 在线SKU映射管理 (2026-12-16 KK) ═══════════════
+function SkuMapping() {
+  const EMPTY = { product_name: "", warehouse_sku: "", amazon_asin: "", cd_id: "", mano_ean: "" };
+  const [rows, setRows] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [err, setErr] = useState("");
+  const [q, setQ] = useState("");
+  const [editId, setEditId] = useState(null);   // null | "new" | uuid
+  const [form, setForm] = useState(EMPTY);
+  const [busy, setBusy] = useState(false);
+
+  const load = () => {
+    supabase.from("sku_mapping").select("*").order("product_name", { ascending: true })
+      .then(({ data, error }) => {
+        setLoaded(true);
+        if (error) { setErr(error.message); setRows([]); return; }
+        setErr("");
+        setRows(data || []);
+      });
+  };
+  useEffect(() => { load(); }, []);
+
+  const startAdd = () => { setForm(EMPTY); setEditId("new"); setErr(""); };
+  const startEdit = (r) => {
+    setForm({
+      product_name: r.product_name || "", warehouse_sku: r.warehouse_sku || "",
+      amazon_asin: r.amazon_asin || "", cd_id: r.cd_id || "", mano_ean: r.mano_ean || "",
+    });
+    setEditId(r.id);
+  };
+  const cancelEdit = () => { setEditId(null); setForm(EMPTY); };
+  const setF = (k, v) => setForm(p => ({ ...p, [k]: v }));
+
+  const save = async () => {
+    if (busy) return;
+    const payload = {
+      product_name: form.product_name.trim(), warehouse_sku: form.warehouse_sku.trim(),
+      amazon_asin: form.amazon_asin.trim(), cd_id: form.cd_id.trim(), mano_ean: form.mano_ean.trim(),
+    };
+    if (!payload.product_name) { alert("请填写产品名字"); return; }
+    setBusy(true);
+    const res = editId === "new"
+      ? await supabase.from("sku_mapping").insert(payload)
+      : await supabase.from("sku_mapping").update({ ...payload, updated_at: new Date().toISOString() }).eq("id", editId);
+    setBusy(false);
+    if (res.error) { alert("保存失败：" + res.error.message); return; }
+    setEditId(null); setForm(EMPTY); load();
+  };
+
+  const del = async (r) => {
+    if (!window.confirm(`确认删除「${r.product_name || "未命名"}」这条映射？`)) return;
+    const { error } = await supabase.from("sku_mapping").delete().eq("id", r.id);
+    if (error) { alert("删除失败：" + error.message); return; }
+    load();
+  };
+
+  const kw = q.trim().toLowerCase();
+  const view = rows.filter(r => !kw || [r.product_name, r.warehouse_sku, r.amazon_asin, r.cd_id, r.mano_ean]
+    .some(v => String(v || "").toLowerCase().includes(kw)));
+
+  const inp = { width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" };
+  const th = { padding: "10px 12px", fontSize: 12, color: "#fff", fontWeight: 600, textAlign: "left", borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
+  const td = { padding: "8px 12px", borderRight: `1px solid ${C.line}`, verticalAlign: "middle" };
+  const code = { fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 };
+  const btn = { padding: "4px 10px", borderRadius: 6, fontSize: 11, cursor: "pointer", background: "transparent" };
+
+  const editorRow = (isNew) => (
+    <tr style={{ background: "#f0faf8" }}>
+      <td style={td}><input autoFocus value={form.product_name} onChange={e => setF("product_name", e.target.value)} placeholder="产品名字（必填）" style={inp} /></td>
+      <td style={td}><input value={form.warehouse_sku} onChange={e => setF("warehouse_sku", e.target.value)} placeholder="仓库SKU" style={{ ...inp, ...code }} /></td>
+      <td style={td}><input value={form.amazon_asin} onChange={e => setF("amazon_asin", e.target.value)} placeholder="亚马逊ASIN" style={{ ...inp, ...code }} /></td>
+      <td style={td}><input value={form.cd_id} onChange={e => setF("cd_id", e.target.value)} placeholder="CD ID" style={{ ...inp, ...code }} /></td>
+      <td style={td}><input value={form.mano_ean} onChange={e => setF("mano_ean", e.target.value)} placeholder="Mano EAN" style={{ ...inp, ...code }} /></td>
+      <td style={{ ...td, borderRight: "none", whiteSpace: "nowrap" }}>
+        <button onClick={save} disabled={busy} style={{ ...btn, background: C.brand, color: "#fff", border: "none", fontWeight: 600, marginRight: 6 }}>{busy ? "保存中…" : "保存"}</button>
+        <button onClick={cancelEdit} style={{ ...btn, color: C.sub, border: `1px solid ${C.line}` }}>取消</button>
+      </td>
+    </tr>
+  );
+
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "flex-end", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: 17, fontWeight: 700 }}>在线SKU映射管理</div>
+          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>维护产品名字 ↔ 仓库SKU ↔ 亚马逊ASIN ↔ CD ID ↔ Mano EAN 的对应关系，保存后实时生效。</div>
+        </div>
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜索产品 / 仓库SKU / ASIN / CD ID / EAN"
+            style={{ width: 290, padding: "8px 12px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 12, color: C.ink, outline: "none" }} />
+          <button onClick={startAdd} disabled={editId === "new"}
+            style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: C.brand, color: "#fff", fontSize: 12, fontWeight: 600, cursor: editId === "new" ? "default" : "pointer", opacity: editId === "new" ? 0.55 : 1 }}>＋ 新增映射</button>
+        </div>
+      </div>
+
+      {err && (
+        <div style={{ background: "#b8433a18", border: "1px solid #b8433a66", borderRadius: 8, padding: "10px 14px", marginBottom: 12, fontSize: 12, color: "#b8433a" }}>
+          读取失败（请确认已执行 sql/sku_mapping_20261216.sql）：{err}
+        </div>
+      )}
+
+      {!loaded ? (
+        <div style={{ padding: 30, textAlign: "center", color: C.faint, fontSize: 12 }}>加载中…</div>
+      ) : (
+        <>
+          <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>
+            共 <b style={{ color: C.ink }}>{rows.length}</b> 条映射{kw ? `，筛选命中 ${view.length} 条` : ""}
+          </div>
+          <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 980 }}>
+                <thead>
+                  <tr style={{ background: "#1f3a68" }}>
+                    <th style={{ ...th, width: "22%" }}>产品名字</th>
+                    <th style={{ ...th, width: "16%" }}>仓库SKU</th>
+                    <th style={{ ...th, width: "15%" }}>亚马逊ASIN</th>
+                    <th style={{ ...th, width: "15%" }}>CD ID</th>
+                    <th style={{ ...th, width: "17%" }}>Mano EAN</th>
+                    <th style={{ ...th, width: "15%", borderRight: "none" }}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {editId === "new" && editorRow(true)}
+                  {view.map((r, i) => {
+                    if (editId === r.id) return <React.Fragment key={r.id}>{editorRow(false)}</React.Fragment>;
+                    const bg = i % 2 ? C.bg : C.panel;
+                    const val = (s) => s ? <span style={code}>{s}</span> : <span style={{ color: C.faint }}>—</span>;
+                    return (
+                      <tr key={r.id} style={{ background: bg, borderTop: `1px solid ${C.line}` }}>
+                        <td style={{ ...td, fontWeight: 600 }}>{r.product_name || "—"}</td>
+                        <td style={td}>{val(r.warehouse_sku)}</td>
+                        <td style={td}>{val(r.amazon_asin)}</td>
+                        <td style={td}>{val(r.cd_id)}</td>
+                        <td style={td}>{val(r.mano_ean)}</td>
+                        <td style={{ ...td, borderRight: "none", whiteSpace: "nowrap" }}>
+                          <button onClick={() => startEdit(r)} disabled={editId !== null} style={{ ...btn, color: C.brand, border: `1px solid ${C.brand}66`, marginRight: 6, opacity: editId !== null ? 0.45 : 1 }}>编辑</button>
+                          <button onClick={() => del(r)} style={{ ...btn, color: "#b8433a", border: "1px solid #b8433a66" }}>删除</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {view.length === 0 && editId !== "new" && (
+                    <tr>
+                      <td colSpan={6} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
+                        {rows.length === 0 ? "暂无SKU映射，点右上「＋ 新增映射」开始维护" : "没有匹配搜索条件的映射"}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function StockRecon() {
   const [role, setRole] = useState(null);
   const [days, setDays] = useState([]);
