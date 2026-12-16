@@ -734,7 +734,7 @@ export default function App() {
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
         {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
-        {tab === "adanalysis" && <PromoConfigTable page="adanalysis" storeScoped />}
+        {tab === "adanalysis" && <PromoConfigTable page="adanalysis" />}
         {tab === "score" && <PromoConfigTable page="score" />}
         {tab === "ordersummary" && <OrderSummary />}
         {tab === "opsfee" && <OpsFee />}
@@ -5344,8 +5344,6 @@ function OrderSummary() {
   const [cnMap, setCnMap] = useState({});
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState("");
-  const [sortKey, setSortKey] = useState("sales");   // 排序栏：默认按销售量 — KK 2026-12-16
-  const [sortAsc, setSortAsc] = useState(false);     // 默认降序
   useEffect(() => {
     let alive = true;
     // 分页拉全量（KK 2026-12-15）：原来 select().limit(5000) 单次请求，
@@ -5364,7 +5362,7 @@ function OrderSummary() {
     };
     (async () => {
       const [orRows, ivRows] = await Promise.all([
-        fetchAll("order_records", "order_date,order_no,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht"),
+        fetchAll("order_records", "order_date,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht"),
         fetchAll("inventory", "sku,product_name,platform"),
       ]);
       if (!alive) return;
@@ -5387,8 +5385,6 @@ function OrderSummary() {
   // 直发单（Seller 模式）SKU 与真实商品不符，已整体剔出核算 — KK 2026-12-07
   const view = rows.filter(r => {
     if (r.pnl_exclude) return false;
-    // FBA 移除/移仓单（S01-/S02-/S03- 等非数字订单号）不是真实出售，与订单明细页一致剔出 — KK 2026-12-15
-    if ((r.platform || "amazon") === "amazon" && r.order_no && !/^\d/.test(String(r.order_no))) return false;
     if (plat && (r.platform || "amazon") !== plat) return false;
     if (account && (r.store || "") !== account) return false;
     const day = String(r.order_date || "").slice(0, 10);
@@ -5408,46 +5404,17 @@ function OrderSummary() {
   const bySku = {};
   view.forEach(r => {
     const key = r.plat_sku || r.sku || "(无SKU)";
-    const e = bySku[key] || (bySku[key] = { key, name: cnMap[key] || r.product || key, sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
+    const e = bySku[key] || (bySku[key] = { key, name: cnMap[key] || r.product || key, sales: 0, returns: 0, revenue: 0, gp: 0 });
     if (!e.name || e.name === key) e.name = cnMap[key] || r.product || key;
     const q = Number(r.qty || 0);
     const gp = Number(r.gross_profit || 0);
     if (isRef(r)) { e.returns += q; e.gp += gp; }
     else { e.sales += q; e.revenue += Number(r.revenue_ttc || 0) * ((Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0) ? Number(r.converted) / Number(r.net_revenue) : fx); e.gp += gp; }
   });
-  // 广告费暂为占位（无单品级数据源）：净利 = 毛利 − 广告费，当前广告费=0 → 净利=毛利。
-  // 数据源接入后只需给每行 e.ad 赋值，净利与合计自动跟着扣。— KK 2026-12-16
-  const net = (x) => Number(x.gp || 0) - Number(x.ad || 0);
-  const margin = (gp, rev) => rev > 0 ? gp / rev : null;
-  const retRate = (returns, sales) => (returns + sales) > 0 ? returns / (returns + sales) : null;
-  // 排序栏（KK 2026-12-16）：按所选列的数值排序，比例列用计算值；null 恒沉底
-  const sortVal = (x) => {
-    switch (sortKey) {
-      case "name": return x.name;
-      case "sales": return x.sales;
-      case "returns": return x.returns;
-      case "retRate": return retRate(x.returns, x.sales);
-      case "revenue": return x.revenue;
-      case "gp": return x.gp;
-      case "gm": return margin(x.gp, x.revenue);
-      case "ad": return x.ad;
-      case "net": return net(x);
-      case "npm": return margin(net(x), x.revenue);
-      default: return x.sales;
-    }
-  };
-  const list = Object.values(bySku).sort((a, b) => {
-    const va = sortVal(a), vb = sortVal(b);
-    if (va === null || va === undefined) return 1;
-    if (vb === null || vb === undefined) return -1;
-    let d = 0;
-    if (typeof va === "string" || typeof vb === "string") d = String(va).localeCompare(String(vb));
-    else d = va - vb;
-    if (d === 0) d = b.sales - a.sales || b.revenue - a.revenue; // 同值回落到销量/营业额
-    return sortAsc ? d : -d;
-  });
+  const list = Object.values(bySku).sort((a, b) => b.sales - a.sales || b.revenue - a.revenue);
   const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
-    revenue: t.revenue + x.revenue, gp: t.gp + x.gp, ad: t.ad + x.ad }), { sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
+    revenue: t.revenue + x.revenue, gp: t.gp + x.gp }), { sales: 0, returns: 0, revenue: 0, gp: 0 });
+  const margin = (gp, rev) => rev > 0 ? gp / rev : null;
   // 跨月退款提示 (KK 2026-12-11 定「保持追溯」口径)：
   // 退款信息回写原订单行，order_date 不动 → 退货数与退款损失都算在订单发生月，
   // 退款月不再重复计一笔。跨月的部分要让看表的人知道「这个月的数会被下个月改写」。
@@ -5465,13 +5432,12 @@ function OrderSummary() {
   const yuan = (v) => (v < 0 ? "-¥" : "¥") + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pct = (v) => v === null ? "—" : (v * 100).toFixed(2) + "%";
 
-  const GRID = "minmax(150px,1.5fr) 112px 68px 68px 78px 118px 118px 88px 96px 118px 88px";
+  const GRID = "minmax(150px,1.5fr) 120px 78px 78px 126px 126px 84px";
   const th = { padding: "9px 8px", color: "#fff", fontWeight: 600, fontSize: 11, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = (i, align) => ({ padding: "8px 8px", fontSize: 11, lineHeight: 1.6, fontVariantNumeric: "tabular-nums",
     textAlign: align || "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
     background: i % 2 ? C.bg : "transparent", borderRight: `1px solid ${C.line}` });
-  const COLS = [["产品", "left"], ["SKU", "left"], ["销售量", "right"], ["退货数", "right"], ["退货比率", "right"], ["营业额", "right"], ["产品毛利", "right"], ["产品毛利润率", "right"],
-    ["广告费¥", "right"], ["产品净利润¥", "right"], ["产品净利润率", "right"]];
+  const COLS = [["产品", "left"], ["SKU", "left"], ["销售量", "right"], ["退货数", "right"], ["营业额¥", "right"], ["毛利¥", "right"], ["毛利率", "right"]];
 
   return (
     <div>
@@ -5494,26 +5460,6 @@ function OrderSummary() {
         <span style={{ fontSize: 11, color: C.faint }}>~</span>
         <input type="date" value={toDate} min={fromDate || undefined} onChange={e => setToDate(e.target.value)}
           title="截止日期" aria-label="截止日期" style={selStyle(!!toDate, 140)} />
-        {/* 排序栏（KK 2026-12-16）：按任意列排序，比例列亦可 */}
-        <span style={{ fontSize: 12, color: C.sub }}>排序:</span>
-        <select value={sortKey} onChange={e => setSortKey(e.target.value)} title="按哪一列排序"
-          aria-label="排序字段" style={selStyle(true, 124)}>
-          <option value="sales">销售量</option>
-          <option value="returns">退货数</option>
-          <option value="retRate">退货比率</option>
-          <option value="revenue">营业额</option>
-          <option value="gp">产品毛利</option>
-          <option value="gm">产品毛利润率</option>
-          <option value="ad">广告费</option>
-          <option value="net">产品净利润</option>
-          <option value="npm">产品净利润率</option>
-          <option value="name">产品名</option>
-        </select>
-        <button onClick={() => setSortAsc(a => !a)} title={sortAsc ? "当前升序，点击切降序" : "当前降序，点击切升序"}
-          style={{ padding: "5px 9px", minWidth: 62, background: C.panel, border: `1px solid ${C.line}`,
-            borderRadius: 6, color: C.brand, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-          {sortAsc ? "↑升序" : "↓降序"}
-        </button>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
           {rows.some(r => r.pnl_exclude) && (
             <span title="Cdiscount 直发（Seller）订单的 SKU 与真实商品不符，已整体剔出本核算 — KK 2026-12-07"
@@ -5540,15 +5486,9 @@ function OrderSummary() {
         </div>
       ) : (
         <div style={{ border: `1px solid ${C.line}`, borderRadius: 10, overflow: "auto" }}>
-          <div style={{ minWidth: 1160 }}>
+          <div style={{ minWidth: 862 }}>
             <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
-              {COLS.map(([l]) => <div key={l} style={th} title={
-                l === "退货比率" ? "退货比率 = 退货数 ÷（销售量 + 退货数）；退款行不进营业额与销量，单列退货"
-                  : l === "广告费¥" ? "广告费暂无单品级数据源，当前为占位（显示 —）。口径定为：产品净利润 = 产品毛利 − 广告费，数据源接入后自动扣减 — KK 2026-12-16"
-                  : l === "产品净利润¥" ? "产品净利润 = 产品毛利 − 广告费。当前广告费未接入（按0），故等于产品毛利"
-                  : l === "产品净利润率" ? "产品净利润率 = 产品净利润 ÷ 营业额（当前广告费=0，等于产品毛利润率）"
-                  : l === "产品毛利润率" ? "产品毛利合计 ÷ 营业额合计，一次相除，不逐行平均" : undefined
-              }>{l}</div>)}
+              {COLS.map(([l]) => <div key={l} style={th}>{l}</div>)}
             </div>
             {/* 合计行：毛利率 = 毛利合计÷营业额合计，一次相除，不逐行平均 — KK 2026-11-26 定 */}
             <div style={{ display: "grid", gridTemplateColumns: GRID, background: C.panel2, fontSize: 11, fontWeight: 700,
@@ -5557,13 +5497,9 @@ function OrderSummary() {
               <div style={{ padding: "10px 8px", color: C.faint }}>{scope}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink }}>{total.sales}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink }}>{total.returns}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink, fontVariantNumeric: "tabular-nums" }} title="退货数 ÷（销售量+退货数）">{pct(retRate(total.returns, total.sales))}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink, fontVariantNumeric: "tabular-nums" }}>{yuan(total.revenue)}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.brand, fontVariantNumeric: "tabular-nums" }}>{yuan(total.gp)}</div>
               <div style={{ padding: "10px 8px", textAlign: "right", color: C.brand, fontVariantNumeric: "tabular-nums" }} title="毛利合计 ÷ 营业额合计">{pct(margin(total.gp, total.revenue))}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.faint, fontVariantNumeric: "tabular-nums" }} title="广告费暂无单品级数据源，占位">—</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: net(total) < 0 ? C.ref : C.brand, fontVariantNumeric: "tabular-nums" }} title="产品净利润合计 = 毛利合计 − 广告费合计（当前广告费=0）">{yuan(net(total))}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: net(total) < 0 ? C.ref : C.brand, fontVariantNumeric: "tabular-nums" }} title="产品净利润合计 ÷ 营业额合计">{pct(margin(net(total), total.revenue))}</div>
             </div>
             {list.map((x, i) => (
               <div key={x.key} style={{ display: "grid", gridTemplateColumns: GRID, borderBottom: `1px solid ${C.line}` }} title={`${x.name}（${scope}）`}>
@@ -5571,13 +5507,9 @@ function OrderSummary() {
                 <div style={{ ...td(i), color: C.sub }}>{x.key}</div>
                 <div style={td(i, "right")}>{x.sales}</div>
                 <div style={td(i, "right")}>{x.returns}</div>
-                <div style={td(i, "right")}>{pct(retRate(x.returns, x.sales))}</div>
                 <div style={td(i, "right")}>{yuan(x.revenue)}</div>
                 <div style={{ ...td(i, "right"), color: x.gp < 0 ? C.ref : C.ink }}>{yuan(x.gp)}</div>
                 <div style={{ ...td(i, "right"), color: margin(x.gp, x.revenue) !== null && margin(x.gp, x.revenue) < 0 ? C.ref : C.ink }}>{pct(margin(x.gp, x.revenue))}</div>
-                <div style={{ ...td(i, "right"), color: C.faint }} title="广告费暂无单品级数据源，占位">—</div>
-                <div style={{ ...td(i, "right"), color: net(x) < 0 ? C.ref : C.ink }} title="产品净利润 = 毛利 − 广告费（当前广告费=0）">{yuan(net(x))}</div>
-                <div style={{ ...td(i, "right"), color: margin(net(x), x.revenue) !== null && margin(net(x), x.revenue) < 0 ? C.ref : C.ink }} title="产品净利润 ÷ 营业额（当前广告费=0，等于产品毛利润率）">{pct(margin(net(x), x.revenue))}</div>
               </div>
             ))}
           </div>
@@ -6726,20 +6658,17 @@ function AsinLifecycle() {
 //   title/subtitle = 页头; blocks = 有序区块 [table|note|kpi], 支持整行/半行排版
 //   columns/rows = 第一个表格区块的兼容镜像; 老数据无 blocks 时自动生成一个表格区块
 // 可写: admin + fr + cd_promotion(诗琪); 其余只读。改动先进待提交 → 确认提交(密码) → 入库
-function PromoConfigTable({ page, storeScoped }) {
+function PromoConfigTable({ page }) {
   const [role, setRole] = useState(null);
   const [plat, setPlat] = useState("amz");   // 平台维度: amz / cd / mano，各平台各一份页面配置
-  // 店铺维度 (KK 2026-12-16)：仅 storeScoped 页（广告分析）启用，按「全部店铺 + 该平台店铺」两级切换
-  //   "" = 全部店铺（原汇总配置），具体店名 = 该店单独一份配置；口径与库存统计/订单明细一致
-  const [store, setStore] = useState("");
   const [cfg, setCfg] = useState(null);
   const [draft, setDraft] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [pwd, setPwd] = useState("");
-  const [addColFor, setAddColFor] = useState(null);
-  const [newCol, setNewCol] = useState({ label: "", type: "text" });
+  const [newCol, setNewCol] = useState({ label: "", type: "text", src: "", calc: "", w: 130 });
+  const [openCols, setOpenCols] = useState({});
   // —— 从阿里云 API 导入 ——
   const [impOpen, setImpOpen] = useState(false);
   const [impTarget, setImpTarget] = useState("");
@@ -6776,6 +6705,92 @@ function PromoConfigTable({ page, storeScoped }) {
     return [{ id: uid(), type: "table", title: "数据表", width: "full", columns: c.columns || [], rows: c.rows || [] }];
   };
 
+  // —— 列设计 / 数据口径：安全公式求值（只认数字、{字段}、四则、括号与 round/abs/min/max；绝不 eval）——
+  const numOf = (v) => {
+    if (typeof v === "number") return v;
+    const s = String(v ?? "").replace(/[,%\s]/g, "");
+    if (!s) return 0;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const evalCalc = (expr, ctx) => {
+    try {
+      const s = String(expr || "").trim();
+      if (!s) return { ok: false, v: "" };
+      const toks = [];
+      const re = /\s*(\d+(?:\.\d+)?|\{[\u4e00-\u9fa5A-Za-z_][\u4e00-\u9fa5A-Za-z0-9_.]*\}|[\u4e00-\u9fa5A-Za-z_][\u4e00-\u9fa5A-Za-z0-9_.]*|[()+\-*/,])\s*/y;
+      let i = 0;
+      while (i < s.length) {
+        re.lastIndex = i;
+        const m = re.exec(s);
+        if (!m) throw new Error("公式含不支持字符：" + s.slice(i, i + 8));
+        toks.push(m[1]); i = re.lastIndex;
+      }
+      let p = 0;
+      const peek = () => toks[p];
+      const eat = (t) => { if (toks[p] === t) { p++; return true; } return false; };
+      const ident = () => {
+        const t = toks[p++];
+        if (!t) throw new Error("公式不完整");
+        if (t.startsWith("{") && t.endsWith("}")) return t.slice(1, -1);
+        if (/^[\u4e00-\u9fa5A-Za-z_]/.test(t)) return t;
+        throw new Error("期望字段：" + t);
+      };
+      const parseExpr = () => {
+        let v = parseTerm();
+        while (peek() === "+" || peek() === "-") {
+          const op = toks[p++]; const r = parseTerm();
+          v = op === "+" ? v + r : v - r;
+        }
+        return v;
+      };
+      const parseTerm = () => {
+        let v = parseFactor();
+        while (peek() === "*" || peek() === "/") {
+          const op = toks[p++]; const r = parseFactor();
+          if (op === "/" && r === 0) throw new Error("除数为 0");
+          v = op === "*" ? v * r : v / r;
+        }
+        return v;
+      };
+      const parseFactor = () => {
+        if (eat("-")) return -parseFactor();
+        if (eat("(")) { const v = parseExpr(); if (!eat(")")) throw new Error("括号未闭合"); return v; }
+        const t = peek();
+        if (!t) throw new Error("公式不完整");
+        if (/^\d/.test(t)) { p++; return Number(t); }
+        const name = ident();
+        if (eat("(")) {
+          const args = [];
+          if (!eat(")")) {
+            do { args.push(parseExpr()); } while (eat(","));
+            if (!eat(")")) throw new Error("函数括号未闭合");
+          }
+          const f = name.toLowerCase();
+          const d = args[1] ?? 2;
+          if (f === "round") return Math.round((args[0] || 0) * Math.pow(10, d)) / Math.pow(10, d);
+          if (f === "abs") return Math.abs(args[0] || 0);
+          if (f === "min") return Math.min(...args);
+          if (f === "max") return Math.max(...args);
+          throw new Error("未知函数：" + name);
+        }
+        return numOf(ctx && ctx[name]);
+      };
+      const v = parseExpr();
+      if (p !== toks.length) throw new Error("公式尾部有多余内容");
+      return { ok: true, v: Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : 0 };
+    } catch (e) { return { ok: false, v: String(e.message || e) }; }
+  };
+  const cellVal = (row, c) => {
+    const src = c.src || c.k;
+    const raw = row && row._raw ? row._raw : (row || {});
+    const base = raw[src] !== undefined ? raw[src] : ((row || {})[c.k] ?? "");
+    if (!c.calc) return base;
+    const r = evalCalc(c.calc, raw);
+    return r.ok ? r.v : ("⚠" + r.v);
+  };
+  const visibleCols = (b) => (b.columns || []).filter(c => !c.hidden);
+
   useEffect(() => {
     let on = true;
     supabase.auth.getUser().then(({ data }) => { if (on) setRole(getUserRole(data?.user?.email || "")); });
@@ -6784,18 +6799,16 @@ function PromoConfigTable({ page, storeScoped }) {
 
   const load = async () => {
     setBusy(true); setErr(null);
-    let q = supabase.from("promo_page_data").select("*").eq("page", page).eq("platform", plat);
-    if (storeScoped) q = q.eq("store", store);
-    const { data, error } = await q.maybeSingle();
+    const { data, error } = await supabase.from("promo_page_data").select("*").eq("page", page).eq("platform", plat).maybeSingle();
     if (error) { setErr(String(error.message || error)); setBusy(false); return; }
-    const c = data || { page, platform: plat, store, title: storeScoped ? (store || "全部店铺") : page, subtitle: "", columns: [], rows: [], blocks: [] };
+    const c = data || { page, platform: plat, title: page, subtitle: "", columns: [], rows: [], blocks: [] };
     const norm = { ...c, blocks: blocksOf(c) };
     setCfg(norm);
     setDraft({ title: norm.title || "", subtitle: norm.subtitle || "", blocks: norm.blocks });
     setImpRows(null); setImpTarget("");
     setBusy(false);
   };
-  useEffect(() => { load(); }, [page, plat, store]);
+  useEffect(() => { load(); }, [page, plat]);
 
   const dirty = useMemo(() => {
     if (!cfg || !draft) return false;
@@ -6819,9 +6832,26 @@ function PromoConfigTable({ page, storeScoped }) {
     else n.blocks.push({ ...base, title: "文字说明", text: "" });
   });
 
-  // —— 表格区块操作 ——
-  const setCell = (bid, ri, k, v) => put(n => { const b = findB(n, bid); if (b) { if (!b.rows[ri]) b.rows[ri] = {}; b.rows[ri][k] = v; } });
+  // —— 表格区块操作：列设计（显隐/顺序/列宽）与数据口径（来源字段/公式/新指标）都可改 ——
+  const toggleCols = (bid) => setOpenCols(o => ({ ...o, [bid]: !o[bid] }));
+  const setCell = (bid, ri, c, v) => put(n => {
+    const b = findB(n, bid); if (!b) return;
+    if (!b.rows[ri]) b.rows[ri] = {};
+    const key = c.src || c.k;
+    b.rows[ri][key] = v;
+    if (key !== c.k) b.rows[ri][c.k] = v;
+  });
   const setCol = (bid, ci, v) => put(n => { const b = findB(n, bid); if (b) b.columns[ci].label = v; });
+  const setColProp = (bid, ci, prop, v) => put(n => { const b = findB(n, bid); if (b && b.columns[ci]) b.columns[ci][prop] = v; });
+  const moveCol = (bid, ci, dir) => put(n => {
+    const b = findB(n, bid); if (!b) return;
+    const j = ci + dir; if (j < 0 || j >= b.columns.length) return;
+    const t = b.columns[ci]; b.columns[ci] = b.columns[j]; b.columns[j] = t;
+  });
+  const toggleColHidden = (bid, ci) => put(n => {
+    const b = findB(n, bid); if (!b || !b.columns[ci]) return;
+    b.columns[ci].hidden = !b.columns[ci].hidden;
+  });
   const delCol = (bid, ci) => put(n => {
     const b = findB(n, bid); if (!b) return;
     const col = b.columns[ci]; b.columns.splice(ci, 1); b.rows.forEach(r => delete r[col.k]);
@@ -6832,8 +6862,12 @@ function PromoConfigTable({ page, storeScoped }) {
     const label = newCol.label.trim();
     if (!label) return;
     const k = "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
-    put(n => { const b = findB(n, bid); if (b) { b.columns.push({ k, label, type: newCol.type }); b.rows.forEach(r => { r[k] = ""; }); } });
-    setNewCol({ label: "", type: "text" }); setAddColFor(null);
+    put(n => {
+      const b = findB(n, bid); if (!b) return;
+      b.columns.push({ k, label, type: newCol.type, src: newCol.src.trim(), calc: newCol.calc.trim(), w: Number(newCol.w) || 130, hidden: false });
+      b.rows.forEach(r => { r[k] = ""; });
+    });
+    setNewCol({ label: "", type: "text", src: "", calc: "", w: 130 });
   };
   // —— 指标卡操作 ——
   const setKpi = (bid, i, k, v) => put(n => { const b = findB(n, bid); if (b?.items[i]) b.items[i][k] = v; });
@@ -6871,8 +6905,14 @@ function PromoConfigTable({ page, storeScoped }) {
   const doImportApi = () => {
     if (!impRows?.length || !targetTable) return;
     const mapped = impRows.map(row => {
-      const o = {};
-      targetTable.columns.forEach(c => { const f = impMap[c.k]; if (f) o[c.k] = row[f] ?? ""; });
+      const o = { _raw: row };
+      targetTable.columns.forEach(c => {
+        const f = impMap[c.k] || c.src;
+        if (f) {
+          o[f] = row[f] ?? "";
+          if (f !== c.k) o[c.k] = row[f] ?? "";
+        }
+      });
       return o;
     });
     put(n => {
@@ -6886,14 +6926,11 @@ function PromoConfigTable({ page, storeScoped }) {
     if (pwd !== "852963") { setErr("密码不对"); return; }
     setBusy(true); setErr(null);
     const first = draft.blocks.find(b => b.type === "table") || { columns: [], rows: [] };
-    const row = {
+    const { error } = await supabase.from("promo_page_data").upsert({
       page, platform: plat, title: draft.title, subtitle: draft.subtitle, blocks: draft.blocks,
       columns: first.columns || [], rows: first.rows || [],
       updated_at: new Date().toISOString(),
-    };
-    if (storeScoped) row.store = store;   // 按店铺分开存：store="" 存汇总，具体店名存各店
-    const { error } = await supabase.from("promo_page_data").upsert(row,
-      { onConflict: storeScoped ? "page,platform,store" : "page,platform" });
+    }, { onConflict: "page,platform" });
     setBusy(false);
     if (error) { setErr(String(error.message || error)); return; }
     setConfirm(false); setPwd(""); await load();
@@ -6905,23 +6942,10 @@ function PromoConfigTable({ page, storeScoped }) {
   const tinyBtn = { ...inp, cursor: "pointer", padding: "4px 9px" };
   const TYPE_LABEL = { table: "数据表格", note: "文字方框", kpi: "指标卡" };
   const PLATS = [{ k: "amz", l: "amazon" }, { k: "cd", l: "cdiscount" }, { k: "mano", l: "manomano" }];
-  // 店铺口径与库存统计/订单明细一致：PLAT_ACCOUNTS(amazon=OPS_FIXED_STORES, cdiscount=梦想, manomano=飞鸟)
-  const STORE_BY_PLAT = {
-    amz: ["", ...OPS_FIXED_STORES],
-    cd: ["", ...PLAT_ACCOUNTS.cdiscount],
-    mano: ["", ...PLAT_ACCOUNTS.manomano],
-  };
-  const curStores = STORE_BY_PLAT[plat] || [""];
   const switchPlat = (v) => {
     if (v === plat) return;
     if (dirty && !window.confirm("当前平台还有未提交的改动，切换平台会丢弃这些改动，继续？")) return;
     setPlat(v);
-    if (storeScoped) setStore("");   // 切平台回到「全部店铺」，避免残留上一平台的店名
-  };
-  const switchStore = (v) => {
-    if (v === store) return;
-    if (dirty && !window.confirm("当前店铺还有未提交的改动，切换店铺会丢弃这些改动，继续？")) return;
-    setStore(v);
   };
 
   const renderBlock = (b) => (
@@ -6976,62 +7000,92 @@ function PromoConfigTable({ page, storeScoped }) {
       )}
 
       {b.type === "table" && (
-        <div style={{ overflow: "auto", border: `1px solid ${C.line}`, borderRadius: 8 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: Math.max(560, (b.columns || []).length * 140) }}>
-            <thead>
-              <tr style={{ background: "#1f3a68", color: "#fff" }}>
-                <th style={{ padding: "9px 8px", textAlign: "left", width: 42, borderRight: "1px solid #ffffff22" }}>#</th>
-                {(b.columns || []).map((c, ci) => (
-                  <th key={c.k} style={{ padding: "9px 8px", textAlign: "left", minWidth: 130 }}>
-                    {canEdit ? (
-                      <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        <input value={c.label} onChange={e => setCol(b.id, ci, e.target.value)} style={{ ...inp, width: "100%", background: "transparent", color: "#fff", border: "1px solid #ffffff44" }} />
-                        <span onClick={() => delCol(b.id, ci)} title="删除该列" style={{ cursor: "pointer", color: "#ffb3ad", fontWeight: 700 }}>×</span>
-                      </span>
-                    ) : c.label}
-                  </th>
-                ))}
-                {canEdit && <th style={{ padding: "9px 8px", width: 52 }}>操作</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {(b.rows || []).map((r, ri) => (
-                <tr key={ri} style={{ background: ri % 2 ? C.panel2 : C.panel, borderTop: `1px solid ${C.line}` }}>
-                  <td style={{ padding: 8, color: C.faint }}>{ri + 1}</td>
-                  {(b.columns || []).map(c => (
-                    <td key={c.k} style={{ padding: "5px 6px" }}>
-                      {canEdit ? <input value={r[c.k] ?? ""} onChange={e => setCell(b.id, ri, c.k, e.target.value)} style={{ ...inp, width: "100%" }} /> : (r[c.k] ?? "")}
-                    </td>
-                  ))}
-                  {canEdit && <td style={{ padding: "5px 6px" }}><span onClick={() => delRow(b.id, ri)} style={{ cursor: "pointer", color: C.rec, fontSize: 12 }}>删除</span></td>}
-                </tr>
-              ))}
-              {!b.rows?.length && (
-                <tr><td colSpan={(b.columns || []).length + (canEdit ? 2 : 1)} style={{ padding: 26, textAlign: "center", color: C.faint }}>
-                  {canEdit ? "还没有数据行，点下方「加一行」或「从 API 导入」" : "暂无数据"}
-                </td></tr>
+        <>
+          {canEdit && (
+            <div style={{ marginBottom: 10, border: `1px solid ${C.line}`, borderRadius: 8, background: C.bg }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", cursor: "pointer" }} onClick={() => toggleCols(b.id)}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: C.ink }}>列设置 / 数据口径（{visibleCols(b).length}/{b.columns?.length || 0} 列显示）</span>
+                <span style={{ fontSize: 11, color: C.faint }}>{openCols[b.id] ? "收起 ▲" : "展开 ▼"}</span>
+              </div>
+              {openCols[b.id] && (
+                <div style={{ padding: "0 10px 10px", display: "grid", gap: 6 }}>
+                  {(b.columns || []).map((c, ci) => {
+                    const pv = cellVal((b.rows || [])[0] || {}, c);
+                    return (
+                      <div key={c.k} style={{ display: "grid", gridTemplateColumns: "120px 120px minmax(190px,1fr) 66px 42px 28px 28px 42px", gap: 6, alignItems: "center" }}>
+                        <input value={c.label ?? ""} onChange={e => setCol(b.id, ci, e.target.value)} placeholder="列名" style={inp} />
+                        <input value={c.src ?? ""} onChange={e => setColProp(b.id, ci, "src", e.target.value)} placeholder={`字段(默认 ${c.k})`} style={inp} />
+                        <input value={c.calc ?? ""} onChange={e => setColProp(b.id, ci, "calc", e.target.value)} placeholder="公式：round({售价}*{数量},2)" style={inp} />
+                        <input type="number" value={c.w ?? 130} onChange={e => setColProp(b.id, ci, "w", Number(e.target.value) || 130)} title="列宽 px" style={inp} />
+                        <button onClick={() => toggleColHidden(b.id, ci)} style={{ ...tinyBtn, color: c.hidden ? C.faint : C.brand }} title="显示/隐藏">{c.hidden ? "隐" : "显"}</button>
+                        <button onClick={() => moveCol(b.id, ci, -1)} disabled={ci === 0} style={tinyBtn} title="左移">←</button>
+                        <button onClick={() => moveCol(b.id, ci, 1)} disabled={ci === (b.columns?.length || 0) - 1} style={tinyBtn} title="右移">→</button>
+                        <button onClick={() => delCol(b.id, ci)} style={{ ...tinyBtn, color: C.rec }} title="删除列">删</button>
+                        {!!c.calc && <div style={{ gridColumn: "1 / -1", fontSize: 11, color: String(pv).startsWith("⚠") ? C.rec : C.faint }}>
+                          口径预览（第 1 行）：{String(pv ?? "").slice(0, 140)}
+                        </div>}
+                      </div>
+                    );
+                  })}
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <input value={newCol.label} onChange={e => setNewCol(o => ({ ...o, label: e.target.value }))} placeholder="新指标列名" style={inp} />
+                    <input value={newCol.src} onChange={e => setNewCol(o => ({ ...o, src: e.target.value }))} placeholder="来源字段" style={inp} />
+                    <input value={newCol.calc} onChange={e => setNewCol(o => ({ ...o, calc: e.target.value }))} placeholder="公式（可空）" style={{ ...inp, width: 220 }} />
+                    <button onClick={() => doAddCol(b.id)} style={{ ...tinyBtn, color: C.brand }}>＋ 加指标列</button>
+                  </div>
+                </div>
               )}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          )}
+          <div style={{ overflow: "auto", border: `1px solid ${C.line}`, borderRadius: 8 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: Math.max(560, visibleCols(b).reduce((s, c) => s + (Number(c.w) || 130), 0) + 60) }}>
+              <thead>
+                <tr style={{ background: "#1f3a68", color: "#fff" }}>
+                  <th style={{ padding: "9px 8px", textAlign: "left", width: 42, borderRight: "1px solid #ffffff22" }}>#</th>
+                  {visibleCols(b).map((c) => (
+                    <th key={c.k} style={{ padding: "9px 8px", textAlign: "left", width: Number(c.w) || 130, minWidth: Number(c.w) || 130 }}>
+                      {canEdit ? (
+                        <input value={c.label} onChange={e => setCol(b.id, b.columns.findIndex(x => x.k === c.k), e.target.value)} style={{ ...inp, width: "100%", background: "transparent", color: "#fff", border: "1px solid #ffffff44" }} />
+                      ) : c.label}
+                    </th>
+                  ))}
+                  {canEdit && <th style={{ padding: "9px 8px", width: 52 }}>操作</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(b.rows || []).map((r, ri) => (
+                  <tr key={ri} style={{ background: ri % 2 ? C.panel2 : C.panel, borderTop: `1px solid ${C.line}` }}>
+                    <td style={{ padding: 8, color: C.faint }}>{ri + 1}</td>
+                    {visibleCols(b).map((c) => {
+                      const v = cellVal(r, c);
+                      const isFormula = !!c.calc;
+                      return (
+                        <td key={c.k} style={{ padding: "5px 6px", width: Number(c.w) || 130 }}>
+                          {canEdit && !isFormula
+                            ? <input value={r[c.src || c.k] ?? ""} onChange={e => setCell(b.id, ri, c, e.target.value)} style={{ ...inp, width: "100%" }} />
+                            : <span style={{ color: String(v).startsWith("⚠") ? C.rec : C.ink }} title={isFormula ? `口径：${c.calc}` : undefined}>{String(v ?? "")}</span>}
+                        </td>
+                      );
+                    })}
+                    {canEdit && <td style={{ padding: "5px 6px" }}><span onClick={() => delRow(b.id, ri)} style={{ cursor: "pointer", color: C.rec, fontSize: 12 }}>删除</span></td>}
+                  </tr>
+                ))}
+                {!b.rows?.length && (
+                  <tr><td colSpan={visibleCols(b).length + (canEdit ? 2 : 1)} style={{ padding: 26, textAlign: "center", color: C.faint }}>
+                    {canEdit ? "还没有数据行，点下方「加一行」或「从 API 导入」" : "暂无数据"}
+                  </td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       {canEdit && b.type === "table" && (
         <div style={{ display: "flex", gap: 8, paddingTop: 10, flexWrap: "wrap", alignItems: "center" }}>
           <button onClick={() => addRow(b.id)} style={tinyBtn}>＋ 加一行</button>
           <button onClick={() => { setImpTarget(b.id); setImpRows(null); setImpErr(null); setImpOpen(true); }} style={{ ...tinyBtn, color: C.brand }}>↧ 从 API 导入</button>
-          {!addColFor || addColFor !== b.id ? (
-            <button onClick={() => setAddColFor(b.id)} style={tinyBtn}>＋ 加一列</button>
-          ) : (
-            <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <input value={newCol.label} onChange={e => setNewCol(n => ({ ...n, label: e.target.value }))} placeholder="列名" style={inp} />
-              <select value={newCol.type} onChange={e => setNewCol(n => ({ ...n, type: e.target.value }))} style={inp}>
-                <option value="text">文本</option><option value="number">数字</option>
-              </select>
-              <button onClick={() => doAddCol(b.id)} style={{ ...tinyBtn, background: C.brand, color: "#fff", border: "none" }}>确定</button>
-              <button onClick={() => setAddColFor(null)} style={tinyBtn}>取消</button>
-            </span>
-          )}
+          <span style={{ fontSize: 11, color: C.faint }}>列的新增 / 显隐 / 顺序 / 列宽 / 口径公式：点上方「列设置 / 数据口径」</span>
         </div>
       )}
     </div>
@@ -7045,19 +7099,13 @@ function PromoConfigTable({ page, storeScoped }) {
             style={{ fontSize: 12, fontWeight: 700, color: "#fff", background: C.brand, border: "none", borderRadius: 7, padding: "5px 10px", cursor: "pointer", outline: "none" }}>
             {PLATS.map(p => <option key={p.k} value={p.k} style={{ color: "#1b1b1b", background: "#fff" }}>{p.l}</option>)}
           </select>
-          {/* 店铺维度 (KK 2026-12-16)：广告分析页去掉固定标题，改为店铺下拉；其余页保留标题 */}
-          {storeScoped ? (
-            <select value={store} onChange={e => switchStore(e.target.value)} title="选择店铺：每个店铺一份独立的页面配置"
-              style={{ ...inp, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
-              {curStores.map(s => <option key={s} value={s}>{s === "" ? "全部店铺" : s}</option>)}
-            </select>
-          ) : canEdit ? (
+          {canEdit ? (
             <input value={draft.title} onChange={e => setMeta("title", e.target.value)} style={{ ...inp, fontSize: 15, fontWeight: 700, border: "none", background: "transparent", padding: 0, width: 220 }} />
           ) : (
             <span style={{ fontSize: 15, fontWeight: 700 }}>{draft.title}</span>
           )}
           <span style={{ fontSize: 11, color: C.faint }}>
-            {canEdit ? (storeScoped ? "各店铺独立配置 · 区块可增删上下移、整行/半行 · 改完底部提交" : "标题/说明可直接改 · 区块可增删上下移、整行/半行 · 改完底部提交") : "只读"}
+            {canEdit ? "标题/说明可直接改 · 区块可增删上下移、整行/半行 · 改完底部提交" : "只读"}
           </span>
           <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>
             {draft.blocks.length} 个区块 · {canEdit ? "可设计" : "只读"}
