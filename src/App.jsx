@@ -734,7 +734,7 @@ export default function App() {
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
         {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
-        {tab === "adanalysis" && <PromoConfigTable page="adanalysis" storeScoped />}
+        {tab === "adanalysis" && <AdAnalysisPage />}
         {tab === "score" && <PromoConfigTable page="score" />}
         {tab === "ordersummary" && <OrderSummary />}
         {tab === "opsfee" && <OpsFee />}
@@ -13530,6 +13530,962 @@ function KpiDashboard() {
         </table>
         {missingRevenue && <div style={{ fontSize: 11, color: C.watch, marginTop: 10 }}>⚠️ 一个月的收入都没有 → 毛利润、毛利润率、以及依赖它的提成与季度利润奖，全部悬空。</div>}
         {missingCash && <div style={{ fontSize: 11, color: C.watch, marginTop: 4 }}>⚠️ 回款一条都没有 → 月度净现金流只有支出、没有进项，net_all 全为负，不可用于判断。</div>}
+      </div>
+    </div>
+  );
+}
+
+// =============================================================
+// 广告分析页（2026-12-16 按《西欧运营体系-广告分析》格式重建）
+// 数据：ad_analysis_snapshot (id=current JSON) + ad_analysis_actions (新增跟进)
+// 权限：读=登录用户；新增跟进=admin/fr/cd_promotion（RLS 同步）
+// 原表格编辑入口保留在页面底部，默认收起
+// =============================================================
+const ADX_FLAG = { FR: "法国", GB: "英国", DE: "德国", ES: "西班牙", IT: "意大利", BE: "比利时", NL: "荷兰", IE: "爱尔兰", PL: "波兰", SE: "瑞典" };
+const ADX_STATES = { planned: "待执行", executed: "已执行", verified: "已复查" };
+const ADX_PLATFORM_NAMES = { amazon: "Amazon", cd: "Cdiscount", mano: "ManoMano" };
+const ADX_SUM_KEYS = ["impressions", "clicks", "cost", "orders", "sales"];
+const ADX_ALLOW_EDIT = ["admin", "fr", "cd_promotion"];
+const adxSym = (c) => (c === "EUR" ? "€" : c === "GBP" ? "£" : c + " ");
+const adxNum = (x) => (x == null ? "—" : Number(x).toLocaleString("zh-CN", { maximumFractionDigits: 2 }));
+const adxMoney = (x, c) => (x == null ? "—" : adxSym(c) + Number(x).toFixed(2));
+const adxPct = (x) => (x == null ? "—" : (x * 100).toFixed(2) + "%");
+const adxDiv = (a, b) => (a != null && b ? a / b : null);
+const adxTime = (s) => (s ? s.slice(5).replace("-", "/") : "待定");
+const adxRange = (a) => (a || []).map(adxTime).join(" – ");
+const adxDelta = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + adxNum(v));
+
+function adxTotal(rs) {
+  if (!rs || !rs.length) return null;
+  const a = {};
+  ADX_SUM_KEYS.forEach(k => { a[k] = rs.reduce((s, r) => s + Number(r[k] || 0), 0); });
+  a.ctr = adxDiv(a.clicks, a.impressions);
+  a.cpc = adxDiv(a.cost, a.clicks);
+  a.acos = adxDiv(a.cost, a.sales);
+  a.roas = adxDiv(a.sales, a.cost);
+  a.cvr = adxDiv(a.orders, a.clicks);
+  return a;
+}
+function adxGroup(rs, k) {
+  const m = new Map();
+  rs.forEach(r => { const key = r[k]; if (!m.has(key)) m.set(key, []); m.get(key).push(r); });
+  return [...m].map(([key, part]) => [key, adxTotal(part)]).sort((a, b) => b[1].cost - a[1].cost);
+}
+function adxDiagnose(b) {
+  if (!b) return null;
+  const p = b.prev || {}, n = b.now || {}, missing = b.missing || [];
+  const rate = (v) => adxDiv(v.items, v.sessions);
+  const pr = rate(p), nr = rate(n);
+  if (missing.length || p.items == null || n.items == null || pr == null || nr == null) {
+    return { label: missing.length ? "缺日待核" : "样本不足", css: "neutral", pr, nr, incomplete: true };
+  }
+  const diff = n.items - p.items;
+  const t = (n.sessions - p.sessions) * pr;
+  const c = diff - t;
+  const conflict = p.frOrders != null && n.frOrders != null && Math.sign(diff) !== Math.sign(n.frOrders - p.frOrders);
+  let label = diff > 0 ? "单量上升" : diff === 0 ? (p.items ? "单量持平" : "两期无单")
+    : (t < 0 && c < 0) ? (Math.abs(t) > Math.abs(c) ? "两项下降 · 以流量为主" : "两项下降 · 以转化为主")
+    : t < 0 ? "流量下降" : "转化下降";
+  return { label: conflict ? "先核对订单口径" : label, css: conflict ? "warm" : diff < 0 ? "risk" : diff === 0 ? "neutral" : "", pr, nr, diff, t, c, conflict };
+}
+function adxValidate(d) {
+  const ok = (v, t) => { if (!v) throw new Error("数据格式错误，请核对 " + t); };
+  ok(d && d.version === 1 && ["shops", "products", "facts", "actions"].every(k => Array.isArray(d[k])), "version / 数据数组");
+  const validDay = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+  const ids = new Set(), ss = new Map(), pp = new Map();
+  for (const k of ["amazon", "cd", "mano", "prev", "now"]) {
+    const r = d.windows && d.windows[k];
+    ok(Array.isArray(r) && r.length === 2 && r.every(validDay) && r[0] <= r[1], "windows." + k);
+  }
+  for (const s of d.shops) {
+    ok(s.id && s.name && !ss.has(s.id) && Object.hasOwn(ADX_PLATFORM_NAMES, s.platform), "shops");
+    ss.set(s.id, s);
+  }
+  for (const x of d.products) {
+    ok(x.id && x.name && x.code && x.site && !pp.has(x.id) && ss.has(x.shop) && /^[A-Z]{3}$/.test(x.currency), "products");
+    if (x.plan) ok(x.plan.review === null || validDay(x.plan.review), "plan.review");
+    pp.set(x.id, x);
+  }
+  for (const f of d.facts) {
+    ok(pp.has(f.product) && f.campaign && ADX_SUM_KEYS.every(k => Number.isFinite(f[k]) && f[k] >= 0), "facts");
+  }
+  for (const a of d.actions) {
+    ok(a.id && !ids.has(a.id) && ss.has(a.shop) && Object.hasOwn(ADX_STATES, a.state) && validDay(a.day), "actions");
+    ids.add(a.id);
+  }
+}
+
+const ADX_CSS = `
+.adx{--ink:#162f50;--sub:#58708c;--teal:#008679;--line:#dbe4ee;--bg:#edf2f8;--navy:#203b67;--fade:#f5f8fc;--red:#b64530;background:var(--bg);color:var(--ink);font:14px/1.55 "Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;border-radius:12px;padding:16px 20px 28px;border:1px solid var(--line)}
+.adx *{box-sizing:border-box}
+.adx .flex,.adx nav,.adx .tabs,.adx .actions,.adx .tools,.adx .bar{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.adx .push{margin-left:auto}
+.adx button,.adx input,.adx select,.adx textarea{font:inherit;color:inherit;background:white;border:1px solid #d7e1ee;border-radius:6px;padding:7px 11px;min-height:34px;max-width:100%}
+.adx button,.adx select{cursor:pointer}
+.adx button{font-size:13px;font-weight:500;white-space:nowrap}
+.adx button:hover{background:#edf9f7;color:#006e65;border-color:#89c4bf}
+.adx button:focus-visible,.adx input:focus,.adx select:focus,.adx textarea:focus{outline:2px solid #36a99c;outline-offset:1px}
+.adx button:disabled{opacity:.6;cursor:default}
+.adx .primary,.adx select.plat{background:var(--teal);border-color:var(--teal);color:white;font-weight:600}
+.adx .primary:hover{background:#006d64;color:white}
+.adx select.plat option{background:white;color:var(--ink)}
+.adx section,.adx .tile,.adx .box{background:white;border:1px solid var(--line);border-radius:11px;min-width:0}
+.adx section{margin-bottom:13px;padding:15px 17px}
+.adx h1,.adx h2,.adx h3,.adx p{margin:0}
+.adx h1{font-size:17px}
+.adx h2{font-size:16px}
+.adx h3{font-size:14px;margin:15px 0 8px}
+.adx p+p{margin-top:7px}
+.adx small,.adx .muted{color:var(--sub);font-size:12px}
+.adx small{display:block;margin-top:3px}
+.adx .tools{padding-top:13px;border-top:1px solid #eaf0f6;margin-top:13px;font-size:13px}
+.adx .tools label,.adx form label{font-size:12px;color:var(--sub)}
+.adx .tools input,.adx .tools select{font-size:13px}
+.adx .tools input[type=search]{width:230px;flex:1;min-width:190px}
+.adx .dates{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.adx .tools input[type=date]{padding:5px 7px}
+.adx .tools input[type=date]:disabled{background:#f1f5fa}
+.adx .tabs{gap:5px}
+.adx .tabs button{border-color:transparent;background:transparent;border-radius:6px;color:#45607d;padding:6px 12px}
+.adx .tabs .active{background:#e5f6f3;border-color:#9edbd4;color:#00796d;font-weight:700}
+.adx .tabs button:hover{color:#008577}
+.adx .strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:13px}
+.adx .tile{padding:13px 18px;box-shadow:0 1px 2px #213c6203}
+.adx .tile .label{color:var(--sub);font-size:13px;display:flex;align-items:center;gap:7px}
+.adx .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#0c9a8c}
+.adx .tile:nth-child(2) .dot{background:#4674b3}
+.adx .tile:nth-child(3) .dot{background:#d49a43}
+.adx .tile:nth-child(4) .dot{background:#7182b8}
+.adx .tile strong{font-size:25px;line-height:1.5;letter-spacing:-.4px}
+.adx .tile .second{font-size:17px;font-weight:600;color:#486588;margin-left:9px}
+.adx .tile small{margin-top:1px}
+.adx .scroll{overflow:auto;border:1px solid var(--line);border-radius:8px;max-height:68vh}
+.adx table{width:100%;border-spacing:0;border-collapse:separate;color:#1f3a56;text-align:left;font-size:13px;white-space:nowrap}
+.adx th,.adx td{padding:10px 13px}
+.adx th{position:sticky;top:0;z-index:1;background:var(--navy);color:#fff;font-weight:500;font-size:12px}
+.adx td{border-bottom:1px solid #e2eaf2}
+.adx tr:last-child td{border:0}
+.adx tbody tr:nth-child(even){background:#f8fafd}
+.adx tr.pick{cursor:pointer}
+.adx tr.pick:hover{background:#ecf8f6}
+.adx .num{text-align:right}
+.adx .wrap{white-space:normal;min-width:160px;max-width:350px;overflow-wrap:anywhere}
+.adx .link{border:0;padding:0;min-height:0;background:transparent;color:#007c72;font-size:13px;font-weight:650}
+.adx .link:hover{text-decoration:underline}
+.adx .tag{display:inline-block;border-radius:5px;padding:3px 8px;background:#e8f7f3;color:#007364;font-size:12px;white-space:nowrap}
+.adx .tag.warm{color:#95530c;background:#fff1d9}
+.adx .tag.risk{color:#a93e29;background:#ffebe7}
+.adx .tag.neutral{background:#ecf2fa;color:#47658c}
+.adx .delta{color:var(--red);margin-left:7px;font-size:12px}
+.adx .up{color:#008275}
+.adx .arrow{color:#859ab5;padding:0 5px}
+.adx .heading{justify-content:space-between;margin-bottom:12px}
+.adx .foot{margin-top:10px}
+.adx .empty{padding:35px 12px;color:var(--sub);text-align:center;background:var(--fade);border-radius:9px}
+.adx .note{padding:13px 16px;border-radius:8px;background:#eef8f6;color:#225454;line-height:1.8}
+.adx .note.warn{background:#fff6e8;color:#7d501a}
+.adx .inline{font-size:13px;line-height:1.8}
+.adx .stores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.adx .box{padding:16px}
+.adx .box strong{font-size:17px}
+.adx .box .summary{margin:12px 0;font-weight:600}
+.adx .box p{color:var(--sub);font-size:13px}
+.adx .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.adx .two .box{padding:13px}
+.adx .two h3{margin:0 0 6px}
+.adx summary{cursor:pointer}
+.adx details{padding:12px 0;border-bottom:1px solid #e5ebf2}
+.adx details:last-child{border:0}
+.adx details p{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.adx .logdate{font-size:12px;color:var(--sub);margin:0 9px}
+.adx .log{font-size:13px}
+.adx form label{display:block;margin:12px 0}
+.adx form input,.adx form textarea,.adx form select{display:block;width:100%;margin-top:5px;color:var(--ink);font-size:14px}
+.adx textarea{min-height:84px;resize:vertical}
+.adx svg{display:block;width:100%;overflow:visible}
+.adx svg text{font:12px system-ui;fill:#58708c}
+.adx .legend{display:flex;gap:16px;align-items:center;font-size:12px;color:var(--sub);margin-bottom:5px}
+.adx .legend i{display:inline-block;width:10px;height:9px;background:#73bfb6;margin-right:5px}
+.adx .legend i.blue{background:#28589d;height:3px;vertical-align:middle}
+.adx .close{font-size:22px;line-height:1;border:0;color:var(--sub)}
+.adx .adx-ov{position:fixed;inset:0;background:#152a4780;z-index:900;display:flex}
+.adx .adx-ov.right{justify-content:flex-end}
+.adx .adx-ov.center{align-items:center;justify-content:center;padding:16px}
+.adx .adx-drawer{width:min(905px,100vw);height:100dvh;max-height:100dvh;background:#f3f6fb;overflow:auto;box-shadow:0 18px 60px #12294326}
+.adx .adx-dhead{position:sticky;top:0;z-index:5;background:white;padding:16px 20px 11px;border-bottom:1px solid var(--line)}
+.adx .adx-dhead h2{font-size:19px}
+.adx .adx-dhead .tabs{margin-top:12px}
+.adx .adx-dbody{padding:16px}
+.adx .adx-dbody .strip{gap:7px}
+.adx .adx-dbody .tile{padding:10px 12px}
+.adx .adx-dbody .tile strong{font-size:21px}
+.adx .adx-dbody .scroll{max-height:55vh}
+.adx .adx-modal{background:white;border-radius:12px;width:min(640px,95vw);max-width:100vw;max-height:96dvh;overflow:auto;box-shadow:0 18px 60px #12294326}
+.adx .panel{padding:21px}
+.adx .panel p{margin:10px 0;color:#435c78}
+.adx .panel h2{font-size:18px}
+.adx .panel h3{margin-top:18px}
+.adx .adx-toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#183554;color:white;padding:10px 18px;border-radius:8px;z-index:950}
+.adx .adx-fail{color:#913418;padding:12px 20px;background:#ffece8;border-radius:8px}
+@media(max-width:1050px){
+  .adx .strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .adx .stores{grid-template-columns:1fr 1fr}
+  .adx .tile strong{font-size:22px}
+}
+@media(max-width:650px){
+  .adx{padding:9px}
+  .adx section,.adx .box{padding:11px}
+  .adx .tile,.adx .two .box{padding:10px}
+  .adx .tile strong{font-size:19px}
+  .adx .tile .second{font-size:14px;margin-left:5px}
+  .adx .tools{gap:6px}
+  .adx .tabs button{padding:4px 7px}
+  .adx .strip{gap:7px}
+  .adx .stores,.adx .two{grid-template-columns:1fr}
+  .adx .tools input[type=date]{width:127px}
+  .adx .push{margin-left:0}
+  .adx .bar .push{margin-left:auto}
+  .adx .logdate{margin:0 4px}
+  .adx td,.adx th{padding:9px}
+}
+`;
+
+function AdAnalysisPage() {
+  const [role, setRole] = useState(null);
+  const [email, setEmail] = useState("");
+  const [snapshot, setSnapshot] = useState(null);
+  const [extraActions, setExtraActions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState("");
+  const [plat, setPlat] = useState("amazon");
+  const [storeId, setStoreId] = useState("");
+  const [site, setSite] = useState("");
+  const [q, setQ] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [mode, setMode] = useState("products");
+  const [filter, setFilter] = useState("all");
+  const [orderBy, setOrderBy] = useState("默认排序");
+  const [selId, setSelId] = useState(null);
+  const [detailTab, setDetailTab] = useState(0);
+  const [logState, setLogState] = useState("");
+  const [logQ, setLogQ] = useState("");
+  const [termQ, setTermQ] = useState("");
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [form, setForm] = useState({ day: "", state: "planned", title: "", detail: "", review: "" });
+  const [formId, setFormId] = useState("");
+  const [saveMsg, setSaveMsg] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [toast, setToast] = useState("");
+  const [legacyOpen, setLegacyOpen] = useState(false);
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      if (data?.user) { setEmail(data.user.email || ""); setRole(getUserRole(data.user.email || "")); }
+    });
+  }, []);
+
+  useEffect(() => {
+    let on = true;
+    (async () => {
+      setLoading(true); setLoadErr("");
+      try {
+        const { data: sRow, error: e1 } = await supabase.from("ad_analysis_snapshot").select("data").eq("id", "current").maybeSingle();
+        if (e1) throw e1;
+        if (!sRow || !sRow.data) throw new Error("未找到广告分析快照数据（ad_analysis_snapshot）");
+        const d = sRow.data;
+        adxValidate(d);
+        const { data: rows, error: e2 } = await supabase.from("ad_analysis_actions").select("*").order("created_at", { ascending: false });
+        if (e2) throw e2;
+        if (!on) return;
+        setSnapshot(d);
+        setExtraActions((rows || []).map(r => ({
+          id: r.id, shop: r.shop, product: r.product, name: r.name, day: r.day, state: r.state,
+          title: r.title, detail: r.detail, review: r.review || null, group: r.group_name || null,
+        })));
+        const w = d.windows.amazon;
+        setPlat("amazon"); setStoreId(""); setSite(""); setQ(""); setFromDate(w[0]); setToDate(w[1]);
+        setMode("products"); setFilter("all"); setOrderBy("默认排序"); setLogState(""); setLogQ(""); setSelId(null); setDetailTab(0);
+        setLoading(false);
+      } catch (e) {
+        if (on) { setLoadErr(String(e?.message || e)); setLoading(false); }
+      }
+    })();
+    return () => { on = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 2200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const shopsMap = useMemo(() => new Map((snapshot?.shops || []).map(s => [s.id, s])), [snapshot]);
+  const items = useMemo(() => (snapshot?.products || []).map(x => ({ ...x, diag: adxDiagnose(x.biz) })), [snapshot]);
+  const byId = useMemo(() => new Map(items.map(x => [x.id, x])), [items]);
+  const factsMap = useMemo(() => {
+    const m = new Map();
+    (snapshot?.facts || []).forEach(f => { if (!m.has(f.product)) m.set(f.product, []); m.get(f.product).push(f); });
+    return m;
+  }, [snapshot]);
+  const allLogList = useMemo(() => {
+    const base = [...extraActions, ...(snapshot?.actions || [])];
+    return base.sort((a, b) => String(b.day || "").localeCompare(String(a.day || "")));
+  }, [extraActions, snapshot]);
+
+  if (loading) return <div style={{ padding: 28, color: "#58708c", fontSize: 13 }}>加载广告分析数据…</div>;
+  if (loadErr || !snapshot) return (
+    <div>
+      <style>{ADX_CSS}</style>
+      <div className="adx"><div className="adx-fail">加载失败。{loadErr || "没有数据"}</div></div>
+    </div>
+  );
+
+  const w = snapshot.windows[plat] || snapshot.windows.amazon;
+  const canWrite = ADX_ALLOW_EDIT.includes(role || "");
+  const storesForPlat = snapshot.shops.filter(s => s.platform === plat);
+  const platItems = items.filter(x => shopsMap.get(x.shop)?.platform === plat);
+  const siteOpts = [...new Set(platItems.map(x => x.site))].sort();
+  const qq = q.trim().toLowerCase();
+  const list = items.filter(x => {
+    const sh = shopsMap.get(x.shop);
+    return sh && sh.platform === plat && (!storeId || x.shop === storeId) && (!site || x.site === site)
+      && (!qq || (x.name + " " + x.code).toLowerCase().includes(qq));
+  });
+  const curShop = storeId ? shopsMap.get(storeId) : null;
+  const inactive = !!(curShop && !items.some(x => x.shop === curShop.id));
+  const sel = selId ? byId.get(selId) : null;
+
+  const changeDate = (which, val) => {
+    let v = val;
+    if (!v || v < w[0] || v > w[1]) v = w[which === "from" ? 0 : 1];
+    let f = which === "from" ? v : fromDate;
+    let t = which === "to" ? v : toDate;
+    if (f > t) { if (which === "from") t = v; else f = v; }
+    setFromDate(f); setToDate(t);
+  };
+  const switchPlatform = (p) => {
+    const ww = snapshot.windows[p] || snapshot.windows.amazon;
+    setPlat(p); setStoreId(""); setSite(""); setQ(""); setFromDate(ww[0]); setToDate(ww[1]);
+    setMode("products"); setFilter("all"); setOrderBy("默认排序"); setLogState(""); setLogQ("");
+    setSelId(null); setDetailTab(0); setTermQ("");
+  };
+  const resetFilters = () => {
+    setStoreId(""); setSite(""); setQ(""); setFromDate(w[0]); setToDate(w[1]);
+    setMode("products"); setFilter("all"); setOrderBy("默认排序"); setLogState(""); setLogQ("");
+    setSelId(null); setDetailTab(0); setTermQ("");
+  };
+  const openShop = (s) => {
+    const ww = snapshot.windows[s.platform] || snapshot.windows.amazon;
+    setPlat(s.platform); setStoreId(s.id); setSite(""); setQ(""); setFromDate(ww[0]); setToDate(ww[1]);
+    setFilter("all"); setOrderBy("默认排序"); setLogState(""); setLogQ(""); setSelId(null); setDetailTab(0); setTermQ("");
+    setMode(items.some(x => x.shop === s.id) ? "products" : "logs");
+  };
+  const showProduct = (id, t) => {
+    const x = byId.get(id); if (!x) return;
+    setSelId(id); setDetailTab(t == null ? (x.plan ? 0 : 1) : t); setTermQ("");
+  };
+  const curFacts = (x) => (factsMap.get(x.id) || []).filter(f => !f.day || (f.day >= fromDate && f.day <= toDate));
+  const logsFor = (x) => allLogList.filter(a => a.product === x.id || (!a.product && x.group && a.group === x.group));
+  const reviewOf = (x) => logsFor(x).find(a => a.product === x.id && a.review)?.review || x.plan?.review;
+  const who = (x) => { const s = shopsMap.get(x.shop); return (s ? s.name + " · " : "") + (ADX_FLAG[x.site] || x.site); };
+  const prodCell = (x) => (
+    <><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
+  );
+
+  const exportLogs = (logs) => {
+    const blob = new Blob([JSON.stringify(logs, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "广告跟进-" + plat + ".json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  };
+  const openEditor = () => {
+    if (!sel) return;
+    setForm({ day: new Date().toLocaleDateString("sv-SE"), state: "planned", title: "", detail: "", review: "" });
+    setFormId(typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : ("act-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8)));
+    setSaveMsg("保存到当前登录账号可用的看板。");
+    setEditorOpen(true);
+  };
+  const submitAction = async (e) => {
+    e.preventDefault();
+    if (!sel) return;
+    const title = form.title.trim(), detail = form.detail.trim();
+    if (!form.day || !title || !detail || (form.review && form.review < form.day)) {
+      setSaveMsg("请填写完整内容，复查日不能早于记录日。"); return;
+    }
+    setSaving(true);
+    const row = {
+      id: formId, shop: sel.shop, product: sel.id, name: sel.name, day: form.day,
+      state: form.state, title, detail, review: form.review || null,
+      group_name: sel.group || null, created_by: email || null,
+    };
+    try {
+      const { data: saved, error } = await supabase.from("ad_analysis_actions").insert(row).select().single();
+      if (error) throw error;
+      if (!saved || saved.id !== row.id) throw new Error("回读不符，请核实保存结果。");
+      const act = {
+        id: saved.id, shop: saved.shop, product: saved.product, name: saved.name, day: saved.day,
+        state: saved.state, title: saved.title, detail: saved.detail, review: saved.review || null, group: saved.group_name || null,
+      };
+      setExtraActions(prev => prev.some(a => a.id === act.id) ? prev : [act, ...prev]);
+      setEditorOpen(false);
+      const p = shopsMap.get(sel.shop)?.platform;
+      setDetailTab(p === "amazon" ? 4 : p === "cd" ? 1 : 2);
+      setToast("已保存跟进记录");
+    } catch (err) {
+      setSaveMsg("保存未确认。" + String(err?.message || err));
+    } finally { setSaving(false); }
+  };
+
+  const dataTable = (cols, rows, opts = {}) => {
+    if (!rows.length) return <div className="empty">{opts.empty || "当前范围暂无记录"}</div>;
+    return (
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>{cols.map((t, j) => <th key={j} className={opts.nums?.includes(j) ? "num" : ""}>{t}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => (
+              <tr key={opts.keys ? opts.keys[i] : i} className={opts.keys ? "pick" : undefined}
+                onClick={opts.keys && opts.onOpen ? () => opts.onOpen(opts.keys[i]) : undefined}>
+                {row.map((v, j) => (
+                  <td key={j} className={opts.nums?.includes(j) ? "num" : opts.wrap?.includes(j) ? "wrap" : ""}>{v}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+  const tile = (label, val, note, key) => (
+    <div className="tile" key={key}>
+      <div className="label"><i className="dot" />{label}</div>
+      <strong>{val}</strong>
+      {note != null && <small>{note}</small>}
+    </div>
+  );
+
+  const renderStats = (plist) => {
+    if (!plist.length) return null;
+    if (plat === "cd") {
+      const s = plist.filter(x => x.stock);
+      return (
+        <div className="strip">
+          {tile("关注商品", plist.length, "12/15 调价记录", "s1")}
+          {tile("可售库存", s.reduce((v, x) => v + (x.stock?.available || 0), 0) + " 件", "库存快照 " + adxTime(s[0]?.stock?.asOf), "s2")}
+          {tile("七天销量目标", s.reduce((v, x) => v + (x.stock?.goal || 0), 0) + " 件", "12/22 检查完成情况", "s3")}
+          {tile("继续投放", plist.filter(x => x.plan?.stage === "小额继续").length + " 款", "同期广告花费尚未导入", "s4")}
+        </div>
+      );
+    }
+    const map = [...new Set(plist.map(x => x.currency))].sort()
+      .map(c => ({ c, v: adxTotal(plist.filter(x => x.currency === c).flatMap(x => curFacts(x))) }))
+      .filter(t => t.v);
+    if (!map.length) return <div className="empty">这段日期未返回广告明细</div>;
+    const metric = (k, fn) => map.map(({ c, v }, i) => <span key={c} className={i ? "second" : ""}>{fn(v[k], c)}</span>);
+    const sub = (k, title) => map.map(({ v, c }) => c + " " + adxNum(v[k])).join("　") + " " + title;
+    return (
+      <div className="strip">
+        {tile("广告花费", metric("cost", adxMoney), sub("clicks", "点击"), "cost")}
+        {tile("广告销售额", metric("sales", adxMoney), sub("orders", "广告单"), "sales")}
+        {tile("广告费占比 · ACOS", metric("acos", (v, c) => c + " " + adxPct(v)), "各币种分别按总花费 ÷ 总销售额", "acos")}
+        {tile("点击转化率", metric("cvr", (v, c) => c + " " + adxPct(v)), sub("impressions", "展示"), "cvr")}
+      </div>
+    );
+  };
+
+  const renderRecords = (logs) => logs.length ? logs.map(a => (
+    <details className="log" key={a.id}>
+      <summary>
+        <span className={"tag " + (a.state === "planned" ? "warm" : a.state === "verified" ? "neutral" : "")}>{ADX_STATES[a.state] || a.state}</span>
+        <span className="logdate">{a.day}</span><b>{a.name}</b>　{a.title}
+      </summary>
+      <p>{a.detail}</p>
+      <small>{(a.review ? "复查日 " + a.review + "　" : "") + (a.product ? "商品记录" : "原记忆台 · 产品组记录")}</small>
+    </details>
+  )) : <div className="empty">暂无匹配的操作记录</div>;
+
+  const renderPlan = (x) => {
+    const r = x.plan;
+    return r ? (
+      <section>
+        <div className="flex heading">
+          <h2>调整与验收</h2>
+          <span className={"tag " + (r.priority ? "warm" : "")}>{r.stage}</span>
+        </div>
+        <div className="two inline">
+          <div className="box"><h3>上次做了什么</h3><p>{r.done}</p></div>
+          <div className="box"><h3>{r.review ? adxTime(r.review) + " 复查" : "下次复查"}</h3><p>{r.check}</p></div>
+        </div>
+      </section>
+    ) : <div className="empty">这个站点未登记复查计划。</div>;
+  };
+  const renderStock = (x) => (
+    <section>
+      <div className="flex heading"><h2>库存与目标</h2></div>
+      {dataTable(
+        ["快照日期", "可售数量", "调后售价", "七天销量目标"],
+        [[x.stock?.asOf, adxNum(x.stock?.available), adxMoney(x.stock?.price, x.currency), adxNum(x.stock?.goal)]]
+      )}
+    </section>
+  );
+  const renderGridMetrics = (a, c) => {
+    if (!a) return <div className="empty">所选日期没有广告记录。</div>;
+    return (
+      <div className="strip">
+        {tile("广告费", adxMoney(a.cost, c), adxNum(a.clicks) + " 次点击", "m1")}
+        {tile("广告销售额", adxMoney(a.sales, c), adxNum(a.orders) + " 个广告单", "m2")}
+        {tile("ACOS", adxPct(a.acos), "ROAS " + adxNum(a.roas), "m3")}
+        {tile("点击转化率", adxPct(a.cvr), "平均点击费 " + adxSym(c) + adxNum(a.cpc), "m4")}
+      </div>
+    );
+  };
+  const renderBusiness = (x) => {
+    const b = x.biz, d = x.diag;
+    if (!b) return <div className="empty">这个站点未配对业务报告，暂不归因。</div>;
+    const stats = (t) => [adxNum(t.frOrders), adxNum(t.items), adxNum(t.sessions), adxPct(adxDiv(t.items, t.sessions)), adxNum(t.units), adxPct(adxDiv(t.units, t.sessions)), adxNum(t.pv)];
+    const msg = d.incomplete ? "缺少商品日记录或有效会话，已报数据只作参考。"
+      : d.conflict ? "订单表和业务报告方向不同。先核订单状态、日期和 SKU，暂不据此调价。"
+      : "按上期下单率估算，流量变化贡献 " + adxDelta(d.t) + "，转化变化贡献 " + adxDelta(d.c) + "，合计 " + adxDelta(d.diff) + " 个订单商品。";
+    return (
+      <section>
+        <div className="flex heading"><h2>单量变化 · {d.label}</h2></div>
+        <div className={"note " + (d.conflict || d.incomplete ? "warn" : "")}>
+          {msg}
+          {b.note && <p>{b.note}</p>}
+        </div>
+        <h3>业务报告对比</h3>
+        {dataTable(
+          ["期间", "法国订单数", "订单商品数", "会话数", "下单率", "件数", "件数/会话", "浏览量"],
+          [[adxRange(snapshot.windows.prev), ...stats(b.prev)], [adxRange(snapshot.windows.now), ...stats(b.now)]],
+          { nums: [1, 2, 3, 4, 5, 6, 7] }
+        )}
+        <small>{b.source}</small>
+        <small>法国订单数按已映射 SKU 的订单号去重。下单率用订单商品总数除以会话数。</small>
+      </section>
+    );
+  };
+  const renderTrend = (x, rows) => {
+    const today = new Map(adxGroup(rows, "day"));
+    const dates = [];
+    const end = new Date(toDate);
+    for (let d = new Date(fromDate); d <= end; d.setUTCDate(d.getUTCDate() + 1)) dates.push(d.toISOString().slice(0, 10));
+    const series = dates.map(day => [day, today.get(day)]);
+    const maxSpend = Math.max(...rows.map(r => (today.get(r.day)?.cost || 0)), 1);
+    const maxOrders = Math.max(...series.map(([, v]) => v?.orders || 0), 1);
+    const step = 740 / Math.max(series.length, 1);
+    const mid = (i) => 20 + step * (i + 0.5);
+    return (
+      <section>
+        <div className="flex heading"><h2>每日表现</h2></div>
+        <div className="legend"><span><i />花费</span><span><i className="blue" />广告单</span>两项分别缩放，缺日留空</div>
+        <svg style={{ minWidth: 0 }} viewBox="0 0 790 184" role="img" aria-label="每日花费与广告单">
+          <path d="M10 143 H780" stroke="#d8e3ea" />
+          {series.map(([day, v], i) => (
+            <React.Fragment key={day}>
+              <text x={mid(i)} y={164} textAnchor="middle">{adxTime(day)}</text>
+              {v ? (
+                <g>
+                  <title>{day} · {adxMoney(v.cost, x.currency)} · {adxNum(v.orders)} 单</title>
+                  <rect x={mid(i) - Math.min(19, step * 0.28)} y={143 - 96 * v.cost / maxSpend} width={Math.min(38, step * 0.56)} height={96 * v.cost / maxSpend} fill="#73bfb6" rx="3" />
+                  <text x={mid(i)} y={18} textAnchor="middle">{adxMoney(v.cost, x.currency)}</text>
+                </g>
+              ) : null}
+            </React.Fragment>
+          ))}
+          {series.map(([day, v], i) => v ? (
+            <React.Fragment key={"l" + day}>
+              {i && series[i - 1][1] ? (
+                <line x1={mid(i - 1)} y1={143 - 103 * series[i - 1][1].orders / maxOrders} x2={mid(i)} y2={143 - 103 * v.orders / maxOrders} stroke="#28589d" strokeWidth="2" />
+              ) : null}
+              <circle cx={mid(i)} cy={143 - 103 * v.orders / maxOrders} r="4" fill="#28589d" />
+              <text x={mid(i) + 10} y={138 - 103 * v.orders / maxOrders}>{v.orders}单</text>
+            </React.Fragment>
+          ) : null)}
+        </svg>
+        <div style={{ marginTop: 12 }}>
+          {dataTable(
+            ["日期", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS"],
+            series.map(([day, v]) => [adxTime(day), adxNum(v?.impressions), adxNum(v?.clicks), adxPct(v?.ctr), adxMoney(v?.cpc, x.currency), adxMoney(v?.cost, x.currency), adxNum(v?.orders), adxMoney(v?.sales, x.currency), adxPct(v?.acos)]),
+            { nums: [1, 2, 3, 4, 5, 6, 7, 8] }
+          )}
+        </div>
+      </section>
+    );
+  };
+  const renderBreakdown = (x, rs, isTerm) => {
+    const all = adxGroup(rs.filter(r => !isTerm || r.term), isTerm ? "term" : "campaign");
+    const tq = termQ.trim().toLowerCase();
+    const shown = tq ? all.filter(([n]) => String(n).toLowerCase().includes(tq)) : all;
+    return (
+      <section>
+        <div className="flex heading"><h2>{(isTerm ? "搜索词" : "广告活动") + " · " + all.length}</h2></div>
+        <div className="flex heading">
+          <input type="search" value={termQ} onChange={e => setTermQ(e.target.value)} placeholder="输入名称筛选" aria-label="筛选明细" />
+          <span className="muted">{isTerm ? "只显示报告披露的搜索词，合计可能小于活动总计" : "按所选广告日期汇总，花费从高到低"}</span>
+        </div>
+        {dataTable(
+          [isTerm ? "搜索词" : "活动名称", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS"],
+          shown.map(([n, v]) => [n, adxNum(v.impressions), adxNum(v.clicks), adxPct(v.ctr), adxMoney(v.cpc, x.currency), adxMoney(v.cost, x.currency), adxNum(v.orders), adxMoney(v.sales, x.currency), adxPct(v.acos)]),
+          { wrap: [0], nums: [1, 2, 3, 4, 5, 6, 7, 8] }
+        )}
+        {!!tq && !shown.length && all.length > 0 && <p>没有匹配记录</p>}
+      </section>
+    );
+  };
+  const renderProductTable = (plist) => {
+    const modes = [
+      ["all", "复查清单", plist.filter(x => x.plan)],
+      ["down", "订单商品减少", plist.filter(x => x.diag?.diff < 0)],
+      ["focus", "优先处理", plist.filter(x => x.plan?.priority)],
+      ["missing", "缺日待核", plist.filter(x => x.diag?.incomplete)],
+      ["site", "站点明细", plist],
+    ];
+    const effFilter = (filter === "all" && modes[0][2].length === 0 && plist.length) ? "site" : filter;
+    const current = modes.find(m => m[0] === effFilter) || modes[0];
+    const rows = current[2].slice();
+    const sorter = (x) => (x.diag?.diff < 0 ? 0 : x.plan?.priority ? 1 : x.diag?.incomplete ? 3 : 2);
+    const spend = (x) => adxTotal(curFacts(x))?.cost || 0;
+    rows.sort((x, y) =>
+      orderBy === "复查日期" ? String(reviewOf(x) || "z").localeCompare(String(reviewOf(y) || "z"))
+        : orderBy === "花费从高到低" || effFilter === "site" ? (x.currency.localeCompare(y.currency) || spend(y) - spend(x))
+          : (sorter(x) - sorter(y) || (x.diag?.diff || 0) - (y.diag?.diff || 0) || spend(y) - spend(x))
+    );
+    let body;
+    if (effFilter === "site") {
+      body = dataTable(
+        ["商品 / ASIN", "店铺 · 站点", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS", "ROAS", ""],
+        rows.map(x => {
+          const v = adxTotal(curFacts(x));
+          return [
+            prodCell(x), who(x), adxNum(v?.impressions), adxNum(v?.clicks), adxPct(v?.ctr),
+            adxMoney(v?.cpc, x.currency), adxMoney(v?.cost, x.currency), adxNum(v?.orders),
+            adxMoney(v?.sales, x.currency), adxPct(v?.acos), adxNum(v?.roas),
+            <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>查看 ›</button>,
+          ];
+        }),
+        { keys: rows.map(x => x.id), onOpen: id => showProduct(id), nums: [2, 3, 4, 5, 6, 7, 8, 9, 10] }
+      );
+    } else {
+      const periods = adxRange(snapshot.windows.prev) + " → " + adxRange(snapshot.windows.now);
+      body = (
+        <>
+          <div className="flex heading">
+            <small>业务对比　{periods}　·　下单率 = 订单商品数 ÷ 会话数</small>
+            <small>点击商品查看各站投放和复查记录</small>
+          </div>
+          {dataTable(
+            ["商品 / ASIN", "店铺 · 站点", "订单商品数", "会话数", "下单率", "先查什么", "广告费", "广告单", "复查日", ""],
+            rows.map(x => {
+              const v = adxTotal(curFacts(x)), d = x.diag, b = x.biz;
+              const change = (k) => b ? <>{adxNum(b.prev?.[k])}<span className="arrow">→</span>{adxNum(b.now?.[k])}</> : "—";
+              return [
+                prodCell(x), who(x),
+                <>{change("items")}{d?.diff ? <b className={"delta " + (d.diff > 0 ? "up" : "")}>{adxDelta(d.diff)}</b> : null}</>,
+                change("sessions"),
+                d ? <>{adxPct(d.pr)}<span className="arrow">→</span>{adxPct(d.nr)}</> : "—",
+                <><span className={"tag " + (d?.css || "")}>{d?.label || x.plan?.stage || ""}</span>{x.plan?.stage ? <small>{x.plan.stage}</small> : null}</>,
+                adxMoney(v?.cost, x.currency), adxNum(v?.orders), adxTime(reviewOf(x)),
+                <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
+              ];
+            }),
+            { keys: rows.map(x => x.id), onOpen: id => showProduct(id), nums: [6, 7], empty: "这组筛选条件下没有对应商品。" }
+          )}
+        </>
+      );
+    }
+    return (
+      <section>
+        <div className="flex heading">
+          <div className="tabs">
+            {modes.map(([id, t, r]) => (
+              <button type="button" key={id} className={effFilter === id ? "active" : ""} onClick={() => setFilter(id)}>{t}  {r.length}</button>
+            ))}
+          </div>
+          <select aria-label="排序" value={orderBy} onChange={e => setOrderBy(e.target.value)}>
+            {["默认排序", "复查日期", "花费从高到低"].map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </div>
+        {body}
+        <div className="foot muted">上方指标汇总筛选范围内全部站点，分类只切换下表。缺日仅列已报合计，不判断原因。订单商品数与独立订单数分开核对。</div>
+      </section>
+    );
+  };
+  const renderOther = (plist) => {
+    if (plat === "cd") {
+      return (
+        <section>
+          <div className="flex heading"><h2>清货进度与广告状态</h2><small>法国站 · 广告费缺失不填零</small></div>
+          {dataTable(
+            ["商品 / SKU", "可售", "调后售价", "广告状态", "七天目标", "复查日", "复查内容", ""],
+            plist.map(x => [
+              prodCell(x), adxNum(x.stock?.available), adxMoney(x.stock?.price, x.currency),
+              <span className={"tag " + (x.plan?.stage === "已关闭" ? "neutral" : "")}>{x.plan?.stage || ""}</span>,
+              adxNum(x.stock?.goal), adxTime(reviewOf(x)), x.plan?.check || "",
+              <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
+            ]),
+            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), wrap: [6] }
+          )}
+        </section>
+      );
+    }
+    return (
+      <>
+        <section>
+          <div className="flex heading"><h2>商品与广告归因</h2></div>
+          {dataTable(
+            ["商品 / SKU", "店铺", "展示", "点击", "广告费", "广告单", "销售额", "ACOS", ""],
+            plist.map(x => {
+              const v = adxTotal(curFacts(x));
+              return [
+                prodCell(x), who(x), adxNum(v?.impressions), adxNum(v?.clicks), adxMoney(v?.cost, x.currency),
+                adxNum(v?.orders), adxMoney(v?.sales, x.currency), adxPct(v?.acos),
+                <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
+              ];
+            }),
+            { keys: plist.map(x => x.id), onOpen: id => showProduct(id) }
+          )}
+        </section>
+        <section>
+          <div className="flex heading"><h2>待核对</h2></div>
+          {plist.map(x => <p key={x.id}>{x.plan?.done || ""} {x.plan?.check || ""}</p>)}
+        </section>
+      </>
+    );
+  };
+  const renderLogs = () => {
+    const allowed = list;
+    const base = allLogList.filter(v =>
+      shopsMap.get(v.shop)?.platform === plat
+      && (!storeId || storeId === v.shop)
+      && (!logState || logState === v.state)
+      && ((!site && !qq) || allowed.some(x => v.product === x.id || (v.group && x.group === v.group)) || (!site && String(v.name || "").toLowerCase().includes(qq)))
+    );
+    const lq = logQ.trim().toLowerCase();
+    const logs = base.filter(v => !lq || [v.name, v.title, v.detail].join(" ").toLowerCase().includes(lq));
+    return (
+      <section>
+        <div className="flex heading"><h2>调整与复查 · {logs.length} 条</h2></div>
+        <div className="flex heading">
+          <div className="tabs">
+            <button type="button" className={!logState ? "active" : ""} onClick={() => setLogState("")}>全部</button>
+            {Object.entries(ADX_STATES).map(([k, t]) => (
+              <button type="button" key={k} className={logState === k ? "active" : ""} onClick={() => setLogState(k)}>{t}</button>
+            ))}
+          </div>
+          <input type="search" value={logQ} onChange={e => setLogQ(e.target.value)} placeholder="查找调整内容" aria-label="查找调整内容" />
+          <button type="button" onClick={() => exportLogs(logs)}>导出当前记录</button>
+        </div>
+        <small>原记忆台按产品组留档，含历史计划和后续修订。日期按操作日显示，独立于上方广告窗口。</small>
+        <div>{renderRecords(logs)}</div>
+      </section>
+    );
+  };
+  const renderShops = () => (
+    <div className="stores">
+      {snapshot.shops.map(s => {
+        const own = items.filter(x => x.shop === s.id);
+        const ww = snapshot.windows[s.platform];
+        let desc = null;
+        if (!own.length) desc = "本期无广告报表";
+        else if (s.platform === "cd") desc = "关注 " + own.length + " 款 · 可售 " + own.reduce((n, x) => n + (x.stock?.available || 0), 0) + " 件";
+        else desc = [...new Set(own.map(x => x.currency))].sort().map(c => {
+          const v = adxTotal(own.filter(x => x.currency === c).flatMap(x => factsMap.get(x.id) || []));
+          return v ? "花费 " + adxMoney(v.cost, c) + "　" + adxNum(v.orders) + " 单　ACOS " + adxPct(v.acos) : "无明细";
+        });
+        return (
+          <div className="box" key={s.id}>
+            <div className="flex"><strong>{s.name}</strong><span className="push"><span className={"tag " + (own.length ? "" : "warm")}>{s.status}</span></span></div>
+            <small>{ADX_PLATFORM_NAMES[s.platform]} · {adxRange(ww)}</small>
+            <div className="summary">
+              {Array.isArray(desc) ? desc.map((d, i) => <React.Fragment key={i}>{i > 0 && <br />}{d}</React.Fragment>) : desc}
+            </div>
+            <p>{s.note}</p>
+            <div style={{ marginTop: 12 }}><button type="button" onClick={() => openShop(s)}>{own.length ? "查看商品 ›" : "查看历史 ›"}</button></div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const info = inactive ? (
+    <section>
+      <div className="flex heading"><h2>{curShop.name} · {curShop.status}</h2></div>
+      <p>{curShop.note}</p>
+      <small>暂无本期数据，不按零销量处理。</small>
+    </section>
+  ) : null;
+
+  let drawer = null;
+  if (sel) {
+    const p = shopsMap.get(sel.shop)?.platform;
+    const rs = curFacts(sel);
+    const others = items.filter(y => y.code === sel.code && y.shop === sel.shop);
+    const tabs = p === "amazon" ? ["复查依据", "每日表现", "广告活动", "搜索词", "调整记录"]
+      : p === "cd" ? ["清货复查", "调整记录"] : ["归因复核", "广告活动", "调整记录"];
+    const tab = Math.min(detailTab, tabs.length - 1);
+    let body;
+    if (tab === tabs.length - 1) {
+      body = (
+        <section>
+          <div className="flex heading"><h2>调整与复查记录</h2></div>
+          <small>历史档案可能包含同一产品组的记录。以最新确认的实际操作为准。</small>
+          {renderRecords(logsFor(sel))}
+        </section>
+      );
+    } else if (p === "cd") {
+      body = <>{renderStock(sel)}{renderPlan(sel)}</>;
+    } else if (tab === 0) {
+      body = <>{p === "amazon" ? renderBusiness(sel) : null}{renderPlan(sel)}{renderGridMetrics(adxTotal(rs), sel.currency)}</>;
+    } else {
+      body = <>{renderGridMetrics(adxTotal(rs), sel.currency)}{p === "amazon" && tab === 1 ? renderTrend(sel, rs) : renderBreakdown(sel, rs, tab === 3)}</>;
+    }
+    drawer = (
+      <div className="adx-ov right" onClick={() => setSelId(null)}>
+        <div className="adx-drawer" onClick={e => e.stopPropagation()}>
+          <div className="adx-dhead">
+            <div className="flex">
+              <div>
+                <h2>{sel.name}</h2>
+                <small>{shopsMap.get(sel.shop)?.name} · {sel.code}　{adxTime(fromDate)} – {adxTime(toDate)}</small>
+              </div>
+              {canWrite && <button type="button" className="primary push" onClick={openEditor}>＋ 记一次调整</button>}
+              <button type="button" className={"close" + (canWrite ? "" : " push")} onClick={() => setSelId(null)} aria-label="关闭详情">×</button>
+            </div>
+            <div className="tabs">
+              {others.map(y => (
+                <button type="button" key={y.id} className={y.id === sel.id ? "active" : ""}
+                  onClick={() => showProduct(y.id, tab === 0 && !y.plan ? 1 : tab)}>{ADX_FLAG[y.site] || y.site}</button>
+              ))}
+            </div>
+            <div className="tabs">
+              {tabs.map((n, i) => (
+                <button type="button" key={n} className={i === tab ? "active" : ""} onClick={() => { setDetailTab(i); setTermQ(""); }}>{n}</button>
+              ))}
+            </div>
+          </div>
+          <div className="adx-dbody">{body}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const helpModal = infoOpen ? (
+    <div className="adx-ov center" onClick={() => setInfoOpen(false)}>
+      <div className="adx-modal" onClick={e => e.stopPropagation()}>
+        <div className="panel">
+          <div className="flex"><h2>数据说明</h2><button type="button" className="close push" onClick={() => setInfoOpen(false)} aria-label="关闭">×</button></div>
+          <p>当前使用线上数据。数据截至 {snapshot.asOf}。</p>
+          <h3>亚马逊</h3>
+          <p>广告筛选覆盖 {adxRange(snapshot.windows.amazon)}，同步更新指标、每日表现、活动及可见搜索词。上方指标含全部匹配站点；业务清单仅展示有复查安排的主投站点。</p>
+          <p>业务比较 {adxRange(snapshot.windows.prev)} 和 {adxRange(snapshot.windows.now)}。业务报告未明确站点时按商品原复核范围显示，不当作该广告站点的独立转化。E11 业务跨店按日取较大会话数、订单商品数求和。会话来自业务报告，页面浏览量不替代会话。</p>
+          <p>订单商品数是业务报告里的订单商品总数。法国订单数来自已映射 SKU，按订单号去重，另列核对。用上期下单率估算流量影响，其余变化列为转化影响。缺日期或分母无效时不判断；两源方向冲突先核口径。</p>
+          <p>英镑、欧元分开汇总。广告归因可能回补，广告单不等于业务订单。没有原始明细的日期显示空缺。</p>
+          <h3>其他平台</h3>
+          <p>CD 为库存及调价记录，未取得同期广告明细。Mano 为历史广告系列汇总，无法按日拆分。其他平台独立显示。</p>
+          <h3>记录</h3>
+          <p>复查日期按原计划保留。操作记录区分待执行、已执行和已复查。本页面不调整广告账户。</p>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  const editorModal = editorOpen && sel ? (
+    <div className="adx-ov center" onClick={() => setEditorOpen(false)}>
+      <div className="adx-modal" onClick={e => e.stopPropagation()}>
+        <form className="panel" onSubmit={submitAction}>
+          <div className="flex"><h2>新增跟进</h2><button type="button" className="close push" onClick={() => setEditorOpen(false)} aria-label="关闭">×</button></div>
+          <p>{sel.name} · {shopsMap.get(sel.shop)?.name} · {sel.site}</p>
+          <div className="two">
+            <label>记录日期<input type="date" name="day" required value={form.day} onChange={e => setForm(f => ({ ...f, day: e.target.value }))} /></label>
+            <label>状态<select name="state" value={form.state} onChange={e => setForm(f => ({ ...f, state: e.target.value }))}>
+              <option value="planned">待执行</option><option value="executed">已执行</option><option value="verified">已复查</option>
+            </select></label>
+          </div>
+          <label>调整内容<input name="title" maxLength={100} placeholder="例如：降低自动广告竞价" required value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} /></label>
+          <label>调整前后表现及下次检查要点<textarea name="detail" maxLength={3000} required value={form.detail} onChange={e => setForm(f => ({ ...f, detail: e.target.value }))} /></label>
+          <label>下次复查日（选填）<input name="review" type="date" value={form.review} onChange={e => setForm(f => ({ ...f, review: e.target.value }))} /></label>
+          <p>{saveMsg}</p>
+          <button type="submit" className="primary" disabled={saving}>保存跟进</button>
+        </form>
+      </div>
+    </div>
+  ) : null;
+
+  return (
+    <div>
+      <style>{ADX_CSS}</style>
+      <div className="adx">
+        <section id="controls">
+          <div className="bar">
+            <select className="plat" value={plat} onChange={e => switchPlatform(e.target.value)} aria-label="平台">
+              <option value="amazon">Amazon</option><option value="cd">Cdiscount</option><option value="mano">ManoMano</option>
+            </select>
+            <h1>广告分析</h1>
+            <nav className="tabs push">
+              {[["products", "商品复查"], ["logs", "操作记录"], ["shops", "八店总览"]].map(([k, l]) => (
+                <button type="button" key={k} className={mode === k ? "active" : ""}
+                  onClick={() => { setMode(k); setLogState(""); setLogQ(""); }}>{l}</button>
+              ))}
+            </nav>
+            <span className="tag">线上数据 · {snapshot.asOf}</span>
+            <button type="button" onClick={() => setInfoOpen(true)}>数据说明</button>
+          </div>
+          <div className="tools" style={{ display: mode === "shops" ? "none" : "flex" }}>
+            <select value={storeId} onChange={e => { setStoreId(e.target.value); setFilter("all"); }} aria-label="店铺">
+              <option value="">全部店铺</option>
+              {storesForPlat.map(s => (
+                <option key={s.id} value={s.id}>{s.name + (platItems.some(x => x.shop === s.id) ? "" : " · " + s.status)}</option>
+              ))}
+            </select>
+            <select value={site} onChange={e => { setSite(e.target.value); setFilter("all"); }} aria-label="站点">
+              <option value="">全部站点</option>
+              {siteOpts.map(m => <option key={m} value={m}>{ADX_FLAG[m] || m}</option>)}
+            </select>
+            <input type="search" value={q} onChange={e => { setQ(e.target.value); setFilter("all"); }}
+              placeholder="搜索中文品名、ASIN 或 SKU" aria-label="商品搜索" />
+            <div className="dates" style={{ display: mode === "logs" ? "none" : "flex" }}>
+              <label htmlFor="adx-from">{plat === "amazon" ? "广告日期" : "历史窗口"}</label>
+              <input id="adx-from" type="date" value={fromDate} min={w[0]} max={w[1]} disabled={plat !== "amazon"} onChange={e => changeDate("from", e.target.value)} />
+              <span>至</span>
+              <input id="adx-to" type="date" value={toDate} min={w[0]} max={w[1]} disabled={plat !== "amazon"} onChange={e => changeDate("to", e.target.value)} aria-label="截止日" />
+            </div>
+            <button type="button" onClick={resetFilters}>重置</button>
+          </div>
+        </section>
+        <div id="view">
+          {mode === "shops" ? renderShops() : (
+            <>
+              {info}
+              {mode === "logs" ? renderLogs() : list.length === 0 ? (
+                <section>
+                  <div className="flex heading"><h2>当前筛选</h2></div>
+                  <div className="empty">没有匹配的商品。可重置筛选或查看历史记录。</div>
+                </section>
+              ) : (
+                <>
+                  {renderStats(list)}
+                  {plat === "amazon" ? renderProductTable(list) : renderOther(list)}
+                </>
+              )}
+            </>
+          )}
+        </div>
+        {drawer}
+        {helpModal}
+        {editorModal}
+        {toast && <div className="adx-toast">{toast}</div>}
+      </div>
+      <div style={{ marginTop: 14 }}>
+        <button type="button" onClick={() => setLegacyOpen(o => !o)}
+          style={{ fontSize: 12, color: C.sub, background: C.panel, border: `1px solid ${C.line}`, padding: "6px 12px", borderRadius: 8, cursor: "pointer" }}>
+          {legacyOpen ? "收起原表格编辑入口" : "原表格编辑入口（诗琪可维护 · 默认收起）"}
+        </button>
+        {legacyOpen && <div style={{ marginTop: 10 }}><PromoConfigTable page="adanalysis" storeScoped /></div>}
       </div>
     </div>
   );
