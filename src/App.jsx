@@ -13709,9 +13709,15 @@ const ADX_CSS = `
 .adx .legend i.blue{background:#28589d;height:3px;vertical-align:middle}
 .adx .close{font-size:22px;line-height:1;border:0;color:var(--sub)}
 .adx .adx-ov{position:fixed;inset:0;background:#152a4780;z-index:900;display:flex}
-.adx .adx-ov.right{justify-content:flex-end}
 .adx .adx-ov.center{align-items:center;justify-content:center;padding:16px}
-.adx .adx-drawer{width:min(905px,100vw);height:100dvh;max-height:100dvh;background:#f3f6fb;overflow:auto;box-shadow:0 18px 60px #12294326}
+/* 详情内联展开: 左列表 + 右详情并排，不遮罩不弹出 (KK 2026-12-16) */
+.adx .adx-split{display:flex;align-items:stretch;gap:12px}
+.adx .adx-split #view{flex:1 1 auto;min-width:0;transition:flex-basis .18s ease}
+.adx .adx-split.with-detail #view{flex:0 0 46%;min-width:330px}
+.adx .adx-drawer{flex:1 1 54%;min-width:0;max-width:100%;align-self:stretch;background:#f3f6fb;overflow:auto;border:1px solid var(--line);border-radius:11px;box-shadow:inset 0 1px 3px #1229430a}
+.adx .fold-tri{border:0;background:transparent;color:var(--teal);font-size:15px;line-height:1;padding:4px 7px;min-height:0;border-radius:6px;font-weight:700}
+.adx .fold-tri:hover{background:#e5f6f3}
+.adx .row-tri{display:inline-block;width:13px;color:var(--teal);font-size:12px;font-weight:700;margin-right:2px}
 .adx .adx-dhead{position:sticky;top:0;z-index:5;background:white;padding:16px 20px 11px;border-bottom:1px solid var(--line)}
 .adx .adx-dhead h2{font-size:19px}
 .adx .adx-dhead .tabs{margin-top:12px}
@@ -13883,6 +13889,7 @@ function AdAnalysisPage() {
     setMode(items.some(x => x.shop === s.id) ? "products" : "logs");
   };
   const showProduct = (id, t) => {
+    if (selId === id && t === undefined) { setSelId(null); return; }  // 再点当前展开项 → 收起 (KK 2026-12-16)
     const x = byId.get(id); if (!x) return;
     setSelId(id); setDetailTab(t == null ? (x.plan ? 0 : 1) : t); setTermQ("");
   };
@@ -13891,7 +13898,7 @@ function AdAnalysisPage() {
   const reviewOf = (x) => logsFor(x).find(a => a.product === x.id && a.review)?.review || x.plan?.review;
   const who = (x) => { const s = shopsMap.get(x.shop); return (s ? s.name + " · " : "") + (ADX_FLAG[x.site] || x.site); };
   const prodCell = (x) => (
-    <><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
+    <><span className="row-tri" title={selId === x.id ? "收起详情" : "展开右侧详情"}>{selId === x.id ? "▼" : "▶"}</span><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
   );
 
   const exportLogs = (logs) => {
@@ -14345,10 +14352,10 @@ function AdAnalysisPage() {
       body = <>{renderGridMetrics(adxTotal(rs), sel.currency)}{p === "amazon" && tab === 1 ? renderTrend(sel, rs) : renderBreakdown(sel, rs, tab === 3)}</>;
     }
     drawer = (
-      <div className="adx-ov right" onClick={() => setSelId(null)}>
-        <div className="adx-drawer" onClick={e => e.stopPropagation()}>
+      <aside className="adx-drawer">
           <div className="adx-dhead">
             <div className="flex">
+              <button type="button" className="fold-tri" onClick={() => setSelId(null)} title="收起详情" aria-label="收起详情">◀</button>
               <div>
                 <h2>{sel.name}</h2>
                 <small>{shopsMap.get(sel.shop)?.name} · {sel.code}　{adxTime(fromDate)} – {adxTime(toDate)}</small>
@@ -14369,8 +14376,7 @@ function AdAnalysisPage() {
             </div>
           </div>
           <div className="adx-dbody">{body}</div>
-        </div>
-      </div>
+      </aside>
     );
   }
 
@@ -14457,25 +14463,27 @@ function AdAnalysisPage() {
             <button type="button" onClick={resetFilters}>重置</button>
           </div>
         </section>
-        <div id="view">
-          {mode === "shops" ? renderShops() : (
-            <>
-              {info}
-              {mode === "logs" ? renderLogs() : list.length === 0 ? (
-                <section>
-                  <div className="flex heading"><h2>当前筛选</h2></div>
-                  <div className="empty">没有匹配的商品。可重置筛选或查看历史记录。</div>
-                </section>
-              ) : (
-                <>
-                  {renderStats(list)}
-                  {plat === "amazon" ? renderProductTable(list) : renderOther(list)}
-                </>
-              )}
-            </>
-          )}
+        <div className={"adx-split" + (sel ? " with-detail" : "")}>
+          <div id="view">
+            {mode === "shops" ? renderShops() : (
+              <>
+                {info}
+                {mode === "logs" ? renderLogs() : list.length === 0 ? (
+                  <section>
+                    <div className="flex heading"><h2>当前筛选</h2></div>
+                    <div className="empty">没有匹配的商品。可重置筛选或查看历史记录。</div>
+                  </section>
+                ) : (
+                  <>
+                    {renderStats(list)}
+                    {plat === "amazon" ? renderProductTable(list) : renderOther(list)}
+                  </>
+                )}
+              </>
+            )}
+          </div>
+          {drawer}
         </div>
-        {drawer}
         {helpModal}
         {editorModal}
         {toast && <div className="adx-toast">{toast}</div>}
