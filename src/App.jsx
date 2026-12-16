@@ -5344,6 +5344,8 @@ function OrderSummary() {
   const [cnMap, setCnMap] = useState({});
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState("");
+  const [sortKey, setSortKey] = useState("sales");   // 排序栏：默认按销售量 — KK 2026-12-16
+  const [sortAsc, setSortAsc] = useState(false);     // 默认降序
   useEffect(() => {
     let alive = true;
     // 分页拉全量（KK 2026-12-15）：原来 select().limit(5000) 单次请求，
@@ -5413,14 +5415,39 @@ function OrderSummary() {
     if (isRef(r)) { e.returns += q; e.gp += gp; }
     else { e.sales += q; e.revenue += Number(r.revenue_ttc || 0) * ((Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0) ? Number(r.converted) / Number(r.net_revenue) : fx); e.gp += gp; }
   });
-  const list = Object.values(bySku).sort((a, b) => b.sales - a.sales || b.revenue - a.revenue);
-  const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
-    revenue: t.revenue + x.revenue, gp: t.gp + x.gp, ad: t.ad + x.ad }), { sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
   // 广告费暂为占位（无单品级数据源）：净利 = 毛利 − 广告费，当前广告费=0 → 净利=毛利。
   // 数据源接入后只需给每行 e.ad 赋值，净利与合计自动跟着扣。— KK 2026-12-16
   const net = (x) => Number(x.gp || 0) - Number(x.ad || 0);
   const margin = (gp, rev) => rev > 0 ? gp / rev : null;
   const retRate = (returns, sales) => (returns + sales) > 0 ? returns / (returns + sales) : null;
+  // 排序栏（KK 2026-12-16）：按所选列的数值排序，比例列用计算值；null 恒沉底
+  const sortVal = (x) => {
+    switch (sortKey) {
+      case "name": return x.name;
+      case "sales": return x.sales;
+      case "returns": return x.returns;
+      case "retRate": return retRate(x.returns, x.sales);
+      case "revenue": return x.revenue;
+      case "gp": return x.gp;
+      case "gm": return margin(x.gp, x.revenue);
+      case "ad": return x.ad;
+      case "net": return net(x);
+      case "npm": return margin(net(x), x.revenue);
+      default: return x.sales;
+    }
+  };
+  const list = Object.values(bySku).sort((a, b) => {
+    const va = sortVal(a), vb = sortVal(b);
+    if (va === null || va === undefined) return 1;
+    if (vb === null || vb === undefined) return -1;
+    let d = 0;
+    if (typeof va === "string" || typeof vb === "string") d = String(va).localeCompare(String(vb));
+    else d = va - vb;
+    if (d === 0) d = b.sales - a.sales || b.revenue - a.revenue; // 同值回落到销量/营业额
+    return sortAsc ? d : -d;
+  });
+  const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
+    revenue: t.revenue + x.revenue, gp: t.gp + x.gp, ad: t.ad + x.ad }), { sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
   // 跨月退款提示 (KK 2026-12-11 定「保持追溯」口径)：
   // 退款信息回写原订单行，order_date 不动 → 退货数与退款损失都算在订单发生月，
   // 退款月不再重复计一笔。跨月的部分要让看表的人知道「这个月的数会被下个月改写」。
@@ -5467,6 +5494,26 @@ function OrderSummary() {
         <span style={{ fontSize: 11, color: C.faint }}>~</span>
         <input type="date" value={toDate} min={fromDate || undefined} onChange={e => setToDate(e.target.value)}
           title="截止日期" aria-label="截止日期" style={selStyle(!!toDate, 140)} />
+        {/* 排序栏（KK 2026-12-16）：按任意列排序，比例列亦可 */}
+        <span style={{ fontSize: 12, color: C.sub }}>排序:</span>
+        <select value={sortKey} onChange={e => setSortKey(e.target.value)} title="按哪一列排序"
+          aria-label="排序字段" style={selStyle(true, 124)}>
+          <option value="sales">销售量</option>
+          <option value="returns">退货数</option>
+          <option value="retRate">退货比率</option>
+          <option value="revenue">营业额</option>
+          <option value="gp">产品毛利</option>
+          <option value="gm">产品毛利润率</option>
+          <option value="ad">广告费</option>
+          <option value="net">产品净利润</option>
+          <option value="npm">产品净利润率</option>
+          <option value="name">产品名</option>
+        </select>
+        <button onClick={() => setSortAsc(a => !a)} title={sortAsc ? "当前升序，点击切降序" : "当前降序，点击切升序"}
+          style={{ padding: "5px 9px", minWidth: 62, background: C.panel, border: `1px solid ${C.line}`,
+            borderRadius: 6, color: C.brand, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+          {sortAsc ? "↑升序" : "↓降序"}
+        </button>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
           {rows.some(r => r.pnl_exclude) && (
             <span title="Cdiscount 直发（Seller）订单的 SKU 与真实商品不符，已整体剔出本核算 — KK 2026-12-07"
