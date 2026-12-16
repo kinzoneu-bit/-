@@ -14273,7 +14273,7 @@ function AdAnalysisPage() {
         : adxMoney(rev, x.currency);
       const profCell = prof === null
         ? <span title={o?.profMiss ? "有订单缺 FBA 配送费且无同 SKU 已知值，或缺售价/佣金/到仓成本" : ""}>—</span>
-        : o.est
+        : o?.est
           ? <span title={"FBA 配送费按同 SKU 最近已知值估算：" + o.estNote}>{adxMoney(prof, x.currency)}<sup style={{ color: "var(--red)", fontWeight: 700 }}> 估</sup></span>
           : adxMoney(prof, x.currency);
       return [nat, revCell, profCell];
