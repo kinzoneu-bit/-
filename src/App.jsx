@@ -10219,7 +10219,7 @@ function LegacyCostBook({ plat, month }) {
 // 判定：可卖量减少 = 订单件数 → 一致；少减 = 有入库/退货回仓（不算异常）；多减 = 需人工核对
 // ═══════════════ 在线SKU映射管理 (2026-12-16 KK) ═══════════════
 function SkuMapping() {
-  const EMPTY = { product_name: "", warehouse_sku: "", amazon_asin: "", cd_id: "", mano_ean: "" };
+  const EMPTY = { category: "", tag: "", product_name: "", warehouse_sku: "", amazon_asin: "", cd_id: "", mano_ean: "" };
   const [rows, setRows] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState("");
@@ -10242,6 +10242,7 @@ function SkuMapping() {
   const startAdd = () => { setForm(EMPTY); setEditId("new"); setErr(""); };
   const startEdit = (r) => {
     setForm({
+      category: r.category || "", tag: r.tag || "",
       product_name: r.product_name || "", warehouse_sku: r.warehouse_sku || "",
       amazon_asin: r.amazon_asin || "", cd_id: r.cd_id || "", mano_ean: r.mano_ean || "",
     });
@@ -10253,6 +10254,7 @@ function SkuMapping() {
   const save = async () => {
     if (busy) return;
     const payload = {
+      category: form.category.trim(), tag: form.tag.trim(),
       product_name: form.product_name.trim(), warehouse_sku: form.warehouse_sku.trim(),
       amazon_asin: form.amazon_asin.trim(), cd_id: form.cd_id.trim(), mano_ean: form.mano_ean.trim(),
     };
@@ -10274,7 +10276,7 @@ function SkuMapping() {
   };
 
   const kw = q.trim().toLowerCase();
-  const view = rows.filter(r => !kw || [r.product_name, r.warehouse_sku, r.amazon_asin, r.cd_id, r.mano_ean]
+  const view = rows.filter(r => !kw || [r.category, r.tag, r.product_name, r.warehouse_sku, r.amazon_asin, r.cd_id, r.mano_ean]
     .some(v => String(v || "").toLowerCase().includes(kw)));
 
   const inp = { width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" };
@@ -10285,6 +10287,8 @@ function SkuMapping() {
 
   const editorRow = (isNew) => (
     <tr style={{ background: "#f0faf8" }}>
+      <td style={td}><input value={form.category} onChange={e => setF("category", e.target.value)} placeholder="类目" style={inp} /></td>
+      <td style={td}><input value={form.tag} onChange={e => setF("tag", e.target.value)} placeholder="标记" style={inp} /></td>
       <td style={td}><input autoFocus value={form.product_name} onChange={e => setF("product_name", e.target.value)} placeholder="产品名字（必填）" style={inp} /></td>
       <td style={td}><input value={form.warehouse_sku} onChange={e => setF("warehouse_sku", e.target.value)} placeholder="仓库SKU" style={{ ...inp, ...code }} /></td>
       <td style={td}><input value={form.amazon_asin} onChange={e => setF("amazon_asin", e.target.value)} placeholder="亚马逊ASIN" style={{ ...inp, ...code }} /></td>
@@ -10327,15 +10331,17 @@ function SkuMapping() {
           </div>
           <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
             <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 980 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 1160 }}>
                 <thead>
                   <tr style={{ background: "#1f3a68" }}>
-                    <th style={{ ...th, width: "22%" }}>产品名字</th>
-                    <th style={{ ...th, width: "16%" }}>仓库SKU</th>
-                    <th style={{ ...th, width: "15%" }}>亚马逊ASIN</th>
-                    <th style={{ ...th, width: "15%" }}>CD ID</th>
-                    <th style={{ ...th, width: "17%" }}>Mano EAN</th>
-                    <th style={{ ...th, width: "15%", borderRight: "none" }}>操作</th>
+                    <th style={{ ...th, width: "8%" }}>类目</th>
+                    <th style={{ ...th, width: "8%" }}>标记</th>
+                    <th style={{ ...th, width: "20%" }}>产品名字</th>
+                    <th style={{ ...th, width: "14%" }}>仓库SKU</th>
+                    <th style={{ ...th, width: "13%" }}>亚马逊ASIN</th>
+                    <th style={{ ...th, width: "13%" }}>CD ID</th>
+                    <th style={{ ...th, width: "14%" }}>Mano EAN</th>
+                    <th style={{ ...th, width: "10%", borderRight: "none" }}>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -10346,6 +10352,8 @@ function SkuMapping() {
                     const val = (s) => s ? <span style={code}>{s}</span> : <span style={{ color: C.faint }}>—</span>;
                     return (
                       <tr key={r.id} style={{ background: bg, borderTop: `1px solid ${C.line}` }}>
+                        <td style={td}>{r.category ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#1f3a6812", color: "#1f3a68", fontSize: 11, fontWeight: 600 }}>{r.category}</span> : <span style={{ color: C.faint }}>—</span>}</td>
+                        <td style={td}>{r.tag ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#0f8a7c18", color: "#0f8a7c", fontSize: 11, fontWeight: 600 }}>{r.tag}</span> : <span style={{ color: C.faint }}>—</span>}</td>
                         <td style={{ ...td, fontWeight: 600 }}>{r.product_name || "—"}</td>
                         <td style={td}>{val(r.warehouse_sku)}</td>
                         <td style={td}>{val(r.amazon_asin)}</td>
@@ -10360,7 +10368,7 @@ function SkuMapping() {
                   })}
                   {view.length === 0 && editId !== "new" && (
                     <tr>
-                      <td colSpan={6} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
+                      <td colSpan={8} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
                         {rows.length === 0 ? "暂无SKU映射，点右上「＋ 新增映射」开始维护" : "没有匹配搜索条件的映射"}
                       </td>
                     </tr>
