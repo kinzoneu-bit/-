@@ -13554,6 +13554,13 @@ const adxDiv = (a, b) => (a != null && b ? a / b : null);
 const adxTime = (s) => (s ? s.slice(5).replace("-", "/") : "待定");
 const adxRange = (a) => (a || []).map(adxTime).join(" – ");
 const adxDelta = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + adxNum(v));
+const adxStamp = (s) => {
+  if (!s) return "—";
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return String(s);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 
 function adxTotal(rs) {
   if (!rs || !rs.length) return null;
@@ -13737,6 +13744,9 @@ const ADX_CSS = `
   .adx .stores{grid-template-columns:1fr 1fr}
   .adx .tile strong{font-size:22px}
 }
+.adx details.vers{margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:white}
+.adx details.vers summary{cursor:pointer;color:var(--teal);font-weight:600}
+.adx details.vers[open] summary{margin-bottom:8px}
 @media(max-width:650px){
   .adx{padding:9px}
   .adx section,.adx .box{padding:11px}
@@ -13809,6 +13819,9 @@ function AdAnalysisPage() {
   const [role, setRole] = useState(null);
   const [email, setEmail] = useState("");
   const [snapshot, setSnapshot] = useState(null);
+  const [snapMeta, setSnapMeta] = useState(null);
+  const [verRows, setVerRows] = useState(null);
+  const [verErr, setVerErr] = useState("");
   const [extraActions, setExtraActions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
@@ -13851,7 +13864,7 @@ function AdAnalysisPage() {
     (async () => {
       setLoading(true); setLoadErr("");
       try {
-        const { data: sRow, error: e1 } = await supabase.from("ad_analysis_snapshot").select("data").eq("id", "current").maybeSingle();
+        const { data: sRow, error: e1 } = await supabase.from("ad_analysis_snapshot").select("data, version, updated_at, updated_by").eq("id", "current").maybeSingle();
         if (e1) throw e1;
         if (!sRow || !sRow.data) throw new Error("未找到广告分析快照数据（ad_analysis_snapshot）");
         const d = sRow.data;
@@ -13860,6 +13873,7 @@ function AdAnalysisPage() {
         if (e2) throw e2;
         if (!on) return;
         setSnapshot(d);
+        setSnapMeta({ version: sRow.version ?? null, updated_at: sRow.updated_at || null, updated_by: sRow.updated_by || null });
         setExtraActions((rows || []).map(r => ({
           id: r.id, shop: r.shop, product: r.product, name: r.name, day: r.day, state: r.state,
           title: r.title, detail: r.detail, review: r.review || null, group: r.group_name || null,
@@ -13984,6 +13998,24 @@ function AdAnalysisPage() {
       }
     })();
   }, [snapshot, selId, fromDate, toDate]);
+
+  // 数据说明弹层里的版本记录（最近 20 条，不取 data）
+  useEffect(() => {
+    if (!infoOpen || verRows !== null) return;
+    let on = true;
+    (async () => {
+      try {
+        const { data, error } = await supabase.from("ad_analysis_snapshot_versions")
+          .select("version, as_of, created_at, created_by, note, based_on")
+          .order("version", { ascending: false }).limit(20);
+        if (error) throw error;
+        if (on) { setVerRows(data || []); setVerErr(""); }
+      } catch (e) {
+        if (on) { setVerRows([]); setVerErr(String(e?.message || e)); }
+      }
+    })();
+    return () => { on = false; };
+  }, [infoOpen, verRows]);
 
   if (loading) return <div style={{ padding: 28, color: "#58708c", fontSize: 13 }}>加载广告分析数据…</div>;
   if (loadErr || !snapshot) return (
@@ -14584,7 +14616,7 @@ function AdAnalysisPage() {
       <div className="adx-modal" onClick={e => e.stopPropagation()}>
         <div className="panel">
           <div className="flex"><h2>数据说明</h2><button type="button" className="close push" onClick={() => setInfoOpen(false)} aria-label="关闭">×</button></div>
-          <p>当前使用线上数据。数据截至 {snapshot.asOf}。</p>
+          <p>当前使用线上数据{snapMeta?.version ? "（版本 v" + snapMeta.version + "）" : ""}。数据截至 {snapshot.asOf}，更新于 {adxStamp(snapMeta?.updated_at)}，操作人 {snapMeta?.updated_by || "system"}。</p>
           <h3>亚马逊</h3>
           <p>广告筛选覆盖 {adxRange(snapshot.windows.amazon)}，同步更新指标、每日表现、活动及可见搜索词。上方指标含全部匹配站点；业务清单仅展示有复查安排的主投站点。</p>
           <p>业务比较 {adxRange(snapshot.windows.prev)} 和 {adxRange(snapshot.windows.now)}。业务报告未明确站点时按商品原复核范围显示，不当作该广告站点的独立转化。E11 业务跨店按日取较大会话数、订单商品数求和。会话来自业务报告，页面浏览量不替代会话。</p>
@@ -14594,6 +14626,28 @@ function AdAnalysisPage() {
           <p>CD 为库存及调价记录，未取得同期广告明细。Mano 为历史广告系列汇总，无法按日拆分。其他平台独立显示。</p>
           <h3>记录</h3>
           <p>复查日期按原计划保留。操作记录区分待执行、已执行和已复查。本页面不调整广告账户。</p>
+          <h3>版本记录</h3>
+          <details className="vers">
+            <summary>查看最近 20 条版本记录</summary>
+            {verErr ? <p>版本记录读取失败：{verErr}</p> : verRows === null ? <p>加载中…</p> : verRows.length === 0 ? <p>暂无版本记录</p> : (
+              <div className="scroll">
+                <table>
+                  <thead><tr><th>版本</th><th>数据截至</th><th>写入时间</th><th>操作人</th><th>说明</th></tr></thead>
+                  <tbody>
+                    {verRows.map(v => (
+                      <tr key={v.version}>
+                        <td>v{v.version}</td>
+                        <td>{v.as_of || "—"}</td>
+                        <td title={v.created_at || ""}>{adxStamp(v.created_at)}</td>
+                        <td>{v.created_by || "—"}</td>
+                        <td>{v.note || ""}{v.based_on != null ? "（回滚自 v" + v.based_on + "）" : ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </details>
         </div>
       </div>
     </div>
@@ -14637,7 +14691,7 @@ function AdAnalysisPage() {
                   onClick={() => { setMode(k); setLogState(""); setLogQ(""); }}>{l}</button>
               ))}
             </nav>
-            <span className="tag">线上数据 · {snapshot.asOf}</span>
+            <span className="tag" title={snapMeta?.updated_at ? "最后写入：" + snapMeta.updated_at : ""}>线上数据 · {snapshot.asOf} · 更新于 {adxStamp(snapMeta?.updated_at)} · {snapMeta?.updated_by || "system"}</span>
             <button type="button" onClick={() => setInfoOpen(true)}>数据说明</button>
           </div>
           <div className="tools" style={{ display: mode === "shops" ? "none" : "flex" }}>
