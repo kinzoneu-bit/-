@@ -13755,6 +13755,56 @@ const ADX_CSS = `
 }
 `;
 
+// ==== 每日表现 · 自然订单 / 营业额 / 订单利润（KK 2026-12-16 确认口径）====
+// 范围：当前店铺 + 站点 + 该 ASIN 映射到的 SKU / 品名；营业额含税原币 revenue_ttc；
+// 订单利润按订单明细同口径、原币显示；缺 FBA 配送费时用同 SKU 最近已知值估算并标注「估」。
+const ADX_ORD_FIELDS = "id,order_date,order_no,store,region,sku,product,qty,revenue_ttc,vat_amount,vat_withheld,commission_amt,service_fee,digital_fee,shipping_fee,shipping_tax,promo_amt,shipping_chargeback,refund_commission,commission_refund,digital_fee_refund,landed_cost,refund_amt,refund_qty,refund,refund_saleable,reimb_amt,fx_snapshot,pnl_exclude,platform";
+const adxNull = (v) => v === null || v === undefined || v === "";
+const adxValidOrder = (r) => String(r.refund || "") !== "是" && !r.pnl_exclude && /^\d/.test(String(r.order_no || ""));
+const adxOrdRate = (r) => {
+  const snap = Number(r.fx_snapshot || 0);
+  if (snap > 0) return snap;
+  return String(r.region || "").toUpperCase() === "GB" ? AMZ_GBP_CNY : AMZ_EUR_CNY;
+};
+const adxOrdCostQty = (r) => {
+  const qty = Number(r.qty || 1);
+  const isRef = String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
+  if (!isRef || r.refund_saleable !== true) return qty;
+  const rq = adxNull(r.refund_qty) ? qty : Number(r.refund_qty);
+  return Math.max(qty - rq, 0);
+};
+// 返回 { profit: 原币利润, est: 是否用了估算的 FBA 配送费, estFee } 或 null（缺必要字段）
+const adxOrderProfitOf = (r, fbaEst) => {
+  const ttc = adxNull(r.revenue_ttc) ? null : Number(r.revenue_ttc);
+  const comm = adxNull(r.commission_amt) ? null : Number(r.commission_amt);
+  if (ttc === null || comm === null || adxNull(r.landed_cost)) return null;
+  const reg = String(r.region || "").toUpperCase();
+  let vat = adxNull(r.vat_withheld) ? null : Math.abs(Number(r.vat_withheld));
+  if (vat === null) {
+    const vr = r.store === "飞鸟" ? AMZ_FEINIAO_VAT : (AMZ_VAT[reg] || AMZ_VAT_DEFAULT);
+    const back = Number((ttc / (1 + vr) * vr).toFixed(2));
+    const actual = adxNull(r.vat_amount) ? null : Number(r.vat_amount);
+    vat = (actual !== null && Math.abs(actual - back) <= 0.02) ? actual : back;
+  }
+  let feeRaw = adxNull(r.service_fee) ? null : Number(r.service_fee);
+  let fba = feeRaw, est = false;
+  if (fba === null || !(fba > 0)) {
+    if (fbaEst && Number(fbaEst.fee) > 0) { fba = Number(fbaEst.fee); est = true; }
+    else return null;
+  }
+  let digi;
+  if (!adxNull(r.digital_fee)) digi = Number(r.digital_fee);
+  else digi = reg === "FR" ? Number((comm * AMZ_DIGITAL_FEE_RATE).toFixed(2)) : null;
+  const z = (v) => (adxNull(v) ? 0 : Math.abs(Number(v)));
+  const net = ttc + z(r.shipping_fee) + z(r.shipping_tax) - Math.abs(vat) - Math.abs(comm) - Math.abs(fba) - z(digi)
+    - z(r.promo_amt) - z(r.shipping_chargeback) - z(r.refund_commission) + z(r.commission_refund) + z(r.digital_fee_refund);
+  const refund = adxNull(r.refund_amt) ? 0 : Math.abs(Number(r.refund_amt));
+  const reimb = adxNull(r.reimb_amt) ? 0 : Number(r.reimb_amt);
+  const rate = adxOrdRate(r);
+  const profit = Number(((net - refund + reimb) - Number(r.landed_cost) * adxOrdCostQty(r) / rate).toFixed(2));
+  return { profit, est, estFee: est ? fba : null, estDate: est ? fbaEst.date : null };
+};
+
 function AdAnalysisPage() {
   const [role, setRole] = useState(null);
   const [email, setEmail] = useState("");
@@ -13784,6 +13834,11 @@ function AdAnalysisPage() {
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
   const [legacyOpen, setLegacyOpen] = useState(false);
+  // 每日表现：ASIN→SKU/品名映射 + 订单表缓存（按 店铺|站点|起|止 缓存）
+  const [asinMap, setAsinMap] = useState(null);
+  const [prodMap, setProdMap] = useState(null);
+  const [ordCache, setOrdCache] = useState({});
+  const ordInFlight = useRef(new Set());
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
@@ -13838,6 +13893,97 @@ function AdAnalysisPage() {
     const base = [...extraActions, ...(snapshot?.actions || [])];
     return base.sort((a, b) => String(b.day || "").localeCompare(String(a.day || "")));
   }, [extraActions, snapshot]);
+
+  // 映射表：fba_stock_daily(asin→sku) + inventory(asin+店铺→品名)，只在进入页面时拉一次
+  useEffect(() => {
+    let on = true;
+    (async () => {
+      const fetchAll = async (table, cols) => {
+        const PAGE = 1000, all = [];
+        for (let off = 0; ; off += PAGE) {
+          const { data, error } = await supabase.from(table).select(cols)
+            .order("id", { ascending: true }).range(off, off + PAGE - 1);
+          if (error) throw error;
+          const part = data || []; all.push(...part);
+          if (part.length < PAGE) break;
+        }
+        return all;
+      };
+      try {
+        const [fba, inv] = await Promise.all([
+          fetchAll("fba_stock_daily", "id,asin,sku"),
+          fetchAll("inventory", "id,asin,store,product_name,platform"),
+        ]);
+        if (!on) return;
+        const am = new Map();
+        fba.forEach(r => {
+          const a = String(r.asin || "").toUpperCase(), s = String(r.sku || "").trim();
+          if (!a || !s) return;
+          if (!am.has(a)) am.set(a, new Set());
+          am.get(a).add(s);
+        });
+        const pm = new Map();
+        inv.forEach(r => {
+          if ((r.platform || "amazon") !== "amazon") return;
+          const a = String(r.asin || "").toUpperCase(), st = String(r.store || "").trim(), n = String(r.product_name || "").trim();
+          if (!a || !st || !n) return;
+          const k = a + "|" + st;
+          if (!pm.has(k)) pm.set(k, new Set());
+          pm.get(k).add(n);
+        });
+        setAsinMap(am); setProdMap(pm);
+      } catch (e) {
+        if (on) { setAsinMap(new Map()); setProdMap(new Map()); }
+      }
+    })();
+    return () => { on = false; };
+  }, []);
+
+  // 打开某商品详情时，按 店铺+站点+日期 拉该范围订单 + 同 SKU 最近已知 FBA 配送费（≤ 窗口结束日）
+  useEffect(() => {
+    if (!snapshot || !selId) return;
+    const x = (snapshot.products || []).find(p => p.id === selId);
+    if (!x) return;
+    const sh = (snapshot.shops || []).find(s => s.id === x.shop);
+    if (!sh || sh.platform !== "amazon" || !fromDate || !toDate) return;
+    const store = sh.name;
+    const key = [store, x.site, fromDate, toDate].join("|");
+    if (ordCache[key] || ordInFlight.current.has(key)) return;
+    ordInFlight.current.add(key);
+    setOrdCache(c => (c[key] ? c : { ...c, [key]: { state: "loading" } }));
+    (async () => {
+      try {
+        const PAGE = 1000, all = [];
+        for (let off = 0; ; off += PAGE) {
+          const { data, error } = await supabase.from("order_records").select(ADX_ORD_FIELDS)
+            .eq("platform", "amazon").eq("store", store).eq("region", x.site)
+            .gte("order_date", fromDate).lte("order_date", toDate)
+            .order("id", { ascending: true }).range(off, off + PAGE - 1);
+          if (error) throw error;
+          const part = data || []; all.push(...part);
+          if (part.length < PAGE) break;
+        }
+        const need = [...new Set(all
+          .filter(r => adxNull(r.service_fee) || !(Number(r.service_fee) > 0))
+          .map(r => r.sku).filter(Boolean))];
+        const fbaEst = {};
+        await Promise.all(need.map(async sku => {
+          const { data, error } = await supabase.from("order_records")
+            .select("sku,service_fee,order_date").eq("platform", "amazon").eq("store", store).eq("sku", sku)
+            .gt("service_fee", 0).lte("order_date", toDate)
+            .order("order_date", { ascending: false }).limit(1);
+          if (!error && data && data[0] && Number(data[0].service_fee) > 0) {
+            fbaEst[sku] = { fee: Number(data[0].service_fee), date: data[0].order_date };
+          }
+        }));
+        ordInFlight.current.delete(key);
+        setOrdCache(c => ({ ...c, [key]: { state: "ok", rows: all, fbaEst } }));
+      } catch (e) {
+        ordInFlight.current.delete(key);
+        setOrdCache(c => ({ ...c, [key]: { state: "err", err: String(e?.message || e) } }));
+      }
+    })();
+  }, [snapshot, selId, fromDate, toDate]);
 
   if (loading) return <div style={{ padding: 28, color: "#58708c", fontSize: 13 }}>加载广告分析数据…</div>;
   if (loadErr || !snapshot) return (
@@ -14089,6 +14235,49 @@ function AdAnalysisPage() {
     const end = new Date(toDate);
     for (let d = new Date(fromDate); d <= end; d.setUTCDate(d.getUTCDate() + 1)) dates.push(d.toISOString().slice(0, 10));
     const series = dates.map(day => [day, today.get(day)]);
+    // 自然订单 / 营业额 / 订单利润：当前店铺 + 站点 + 该 ASIN 映射到的 SKU / 品名（KK 2026-12-16）
+    const store = shopsMap.get(x.shop)?.name || "";
+    const ocKey = [store, x.site, fromDate, toDate].join("|");
+    const oc = ordCache[ocKey];
+    const codeUp = String(x.code || "").toUpperCase();
+    const skus = (asinMap && asinMap.get(codeUp)) || new Set();
+    const names = (prodMap && prodMap.get(codeUp + "|" + store)) || new Set();
+    const hitOrd = (r) => skus.has(String(r.sku || "").trim()) || names.has(String(r.product || "").trim());
+    const ordDay = new Map();
+    if (oc?.state === "ok") {
+      (oc.rows || []).forEach(r => {
+        if (!adxValidOrder(r) || !hitOrd(r)) return;
+        const day = r.order_date;
+        if (!ordDay.has(day)) ordDay.set(day, { nos: new Set(), rev: 0, revMiss: false, prof: 0, profMiss: false, est: false, estNote: "" });
+        const o = ordDay.get(day);
+        o.nos.add(r.order_no);
+        if (adxNull(r.revenue_ttc)) o.revMiss = true; else o.rev += Number(r.revenue_ttc);
+        const p = adxOrderProfitOf(r, r.sku ? oc.fbaEst?.[r.sku] : null);
+        if (!p) o.profMiss = true;
+        else {
+          o.prof += p.profit;
+          if (p.est) { o.est = true; o.estNote = String(r.sku || "") + " 取 " + adxMoney(p.estFee, x.currency) + "（" + adxTime(p.estDate) + "）"; }
+        }
+      });
+    }
+    const ordCells = (day, v) => {
+      if (!asinMap || !prodMap || !oc || oc.state === "loading") return ["…", "…", "…"];
+      if (oc.state !== "ok") return ["—", "—", "—"];
+      const o = ordDay.get(day);
+      const adO = Number(v?.orders || 0);
+      const nat = Math.max(0, (o ? o.nos.size : 0) - adO);
+      const rev = !o ? 0 : (o.revMiss ? null : Number(o.rev.toFixed(2)));
+      const prof = !o ? 0 : (o.profMiss ? null : Number(o.prof.toFixed(2)));
+      const revCell = rev === null
+        ? <span title="当日有订单缺含税营业额，暂不汇总">—</span>
+        : adxMoney(rev, x.currency);
+      const profCell = prof === null
+        ? <span title={o?.profMiss ? "有订单缺 FBA 配送费且无同 SKU 已知值，或缺售价/佣金/到仓成本" : ""}>—</span>
+        : o.est
+          ? <span title={"FBA 配送费按同 SKU 最近已知值估算：" + o.estNote}>{adxMoney(prof, x.currency)}<sup style={{ color: "var(--red)", fontWeight: 700 }}> 估</sup></span>
+          : adxMoney(prof, x.currency);
+      return [nat, revCell, profCell];
+    };
     const maxSpend = Math.max(...rows.map(r => (today.get(r.day)?.cost || 0)), 1);
     const maxOrders = Math.max(...series.map(([, v]) => v?.orders || 0), 1);
     const step = 740 / Math.max(series.length, 1);
@@ -14123,10 +14312,14 @@ function AdAnalysisPage() {
         </svg>
         <div style={{ marginTop: 12 }}>
           {dataTable(
-            ["日期", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS"],
-            series.map(([day, v]) => [adxTime(day), adxNum(v?.impressions), adxNum(v?.clicks), adxPct(v?.ctr), adxMoney(v?.cpc, x.currency), adxMoney(v?.cost, x.currency), adxNum(v?.orders), adxMoney(v?.sales, x.currency), adxPct(v?.acos)]),
-            { nums: [1, 2, 3, 4, 5, 6, 7, 8] }
+            ["日期", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS", "自然订单", "营业额", "订单利润"],
+            series.map(([day, v]) => [adxTime(day), adxNum(v?.impressions), adxNum(v?.clicks), adxPct(v?.ctr), adxMoney(v?.cpc, x.currency), adxMoney(v?.cost, x.currency), adxNum(v?.orders), adxMoney(v?.sales, x.currency), adxPct(v?.acos), ...ordCells(day, v)]),
+            { nums: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
           )}
+          <div className="foot muted" style={{ marginTop: 6 }}>
+            自然订单 = 当日该商品订单表有效订单号去重 − 广告单（最小 0）；营业额 = 含税原币；订单利润按订单明细同口径、原币显示；FBA 配送费缺失时按同 SKU 最近已知值估算并标「估」，无可用值或缺成本显示 —。
+            {oc?.state === "err" && <span style={{ color: "var(--red)" }}>　订单表读取失败：{oc.err}</span>}
+          </div>
         </div>
       </section>
     );
