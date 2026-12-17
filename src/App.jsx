@@ -2235,8 +2235,11 @@ function Shipments() {
   };
   const discardBatchAll = () => { setBPending({}); setBPwdOpen(false); setBPwd(""); setBPwdErr(""); };
 
-  // —— 按货值占比摊分 (KK 2026-11-19): 批次级 头程/杂费/关税/保险 → 逐行到仓价 ——
-  // 口径: 行到仓价 = (该行货值 + 该行按货值占比摊到的头程+杂费+关税+保险 + 该行分摊费) ÷ 该行数量
+  // —— 按货值占比摊分 (KK 2026-12-17 新口径): 批次级 头程/杂费/关税/保险 → 逐行分摊费+到仓价 ——
+  // 口径(KK 原文): 商品货值=采购价×数量; 待分摊费用=头程+杂费+关税+保险(整批只算一次);
+  //   单件分摊费 share_fee = 商品货值 ÷ 整批总货值 × 待分摊费用 ÷ 该商品数量;
+  //   到仓价 landed_cost = 采购价 + 单件分摊费。
+  // 注意: share_fee 是计算结果, 不再作为额外费用参与分摊(旧公式重复加了一次, 已废弃)。
   const [spreadAsk, setSpreadAsk] = useState(null);
   const [spreadPwd, setSpreadPwd] = useState("");
   const [spreadErr, setSpreadErr] = useState("");
@@ -2249,18 +2252,23 @@ function Shipments() {
     const gD = Number(batchVal(g, "duty") || 0);
     const gI = Number(batchVal(g, "insurance_fee") || 0);
     if (gF + gM + gD + gI <= 0) { alert("该批次还没填「头程 / 杂费 / 关税 / 保险费」，先在批次头填了再摊。"); return; }
-    const base = g.rows.map(r => ({ r, goods: Number(r.goods_value) || (Number(r.qty || 0) * Number(r.purchase_price || 0)) }));
+    // 商品货值严格按 KK 口径 = 采购价 × 数量（不用库里可能被写脏的 goods_value 字段）
+    const base = g.rows.map(r => ({ r, goods: Number(r.qty || 0) * Number(r.purchase_price || 0) }));
     const totalGoods = base.reduce((a, x) => a + x.goods, 0);
-    if (totalGoods <= 0) { alert("该批次各行都缺「货值」（也没有 采购价×数量 可兜底），没法按货值摊。"); return; }
+    if (totalGoods <= 0) { alert("该批次各行「采购价×数量」合计为 0，没法按货值摊。请先补采购价和数量。"); return; }
+    const waitFee = gF + gM + gD + gI;   // 待分摊费用 = 头程+杂费+关税+保险，整批只算一次
     const plan = base.map(({ r, goods }) => {
       const w = goods / totalGoods;
       const f = +(gF * w).toFixed(2), m = +(gM * w).toFixed(2), d = +(gD * w).toFixed(2), i = +(gI * w).toFixed(2);
       const qty = Number(r.qty || 0);
-      const landed = qty > 0 ? +(((goods + f + m + d + i + Number(r.share_fee || 0)) / qty).toFixed(2)) : null;
-      return { id: r.id, name: r.product_name, qty, goods: +goods.toFixed(2), f, m, d, i, landed, pct: +(w * 100).toFixed(1) };
+      const price = Number(r.purchase_price || 0);
+      // 单件分摊费 = 商品货值 ÷ 整批总货值 × 待分摊费用 ÷ 数量 (= 待分摊费用×采购价 ÷ 整批总货值)
+      const share = qty > 0 ? +((goods / totalGoods * waitFee) / qty).toFixed(2) : null;
+      const landed = share != null ? +(price + share).toFixed(2) : null;
+      return { id: r.id, name: r.product_name, qty, price, goods: +goods.toFixed(2), f, m, d, i, share, landed, waitFee, pct: +(w * 100).toFixed(1) };
     });
     setSpreadPwd(""); setSpreadErr("");
-    setSpreadAsk({ groupKey: g.key, name: batchVal(g, "ship_batch") || "(无批次号)", plan, gF, gM, gD, gI, totalGoods });
+    setSpreadAsk({ groupKey: g.key, name: batchVal(g, "ship_batch") || "(无批次号)", plan, gF, gM, gD, gI, totalGoods, waitFee });
   };
 
   const applySpread = async () => {
@@ -2271,12 +2279,13 @@ function Shipments() {
     let bad = "";
     const written = [];
     for (const it of p.plan) {
-      if (it.landed == null) continue;
-      const { error } = await supabase.from("shipments").update({ landed_cost: it.landed }).eq("id", it.id);
+      if (it.landed == null || it.share == null) continue;
+      // 新口径: 分摊费 + 到仓价 两列一起写
+      const { error } = await supabase.from("shipments").update({ share_fee: it.share, landed_cost: it.landed }).eq("id", it.id);
       if (error) { bad = error.message; break; }
       written.push(it);
     }
-    if (written.length) setRows(prev => prev.map(r => { const hit = written.find(w => w.id === r.id); return hit ? { ...r, landed_cost: hit.landed } : r; }));
+    if (written.length) setRows(prev => prev.map(r => { const hit = written.find(w => w.id === r.id); return hit ? { ...r, share_fee: hit.share, landed_cost: hit.landed } : r; }));
     setSpreadBusy(false);
     if (bad) { setSpreadErr("写入失败: " + bad + (written.length ? `（已成功 ${written.length} 行）` : "")); return; }
     setSpreadAsk(null);
@@ -2861,7 +2870,7 @@ function Shipments() {
                             {c.k === "freight" && canEdit && (
                               <span
                                 onClick={e => { e.stopPropagation(); openSpread(g); }}
-                                title="按货值占比把 头程+杂费+关税+保险 摊到每行，自动算出「到仓价」"
+                                title="新口径：按货值占比把 头程+杂费+关税+保险 摊到每行，重算「分摊费」和「到仓价」"
                                 style={{ marginLeft: "auto", flexShrink: 0, fontSize: 9, padding: "1px 5px", borderRadius: 4, border: `1px solid ${locked ? C.faint : C.brand}66`, color: locked ? C.faint : C.brand, cursor: "pointer", fontWeight: 700, lineHeight: 1.4 }}>摊</span>
                             )}
                           </>
@@ -3289,7 +3298,7 @@ function Shipments() {
         </div>
       )}
 
-      {/* 按货值摊分: 预览 + 密码确认 (KK 2026-11-19) */}
+      {/* 按货值摊分: 预览 + 密码确认 (KK 2026-12-17 新口径) */}
       {spreadAsk && (
         <div onClick={() => !spreadBusy && setSpreadAsk(null)}
           style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.62)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 123 }}>
@@ -3297,38 +3306,42 @@ function Shipments() {
             style={{ width: "min(1000px, 95vw)", maxHeight: "88vh", overflow: "auto", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, boxShadow: "0 18px 50px rgba(0,0,0,.4)" }}>
             <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "flex-start" }}>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>按货值占比摊分 → 到仓价</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>按新口径重算分摊费 / 到仓价</div>
                 <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
                   批次 <b style={{ color: C.sub }}>{spreadAsk.name}</b> · 批货值 ¥{spreadAsk.totalGoods.toFixed(2)}
                   {" · "}头程 {spreadAsk.gF} / 杂费 {spreadAsk.gM} / 关税 {spreadAsk.gD} / 保险 {spreadAsk.gI}
+                  {" · "}<b style={{ color: C.brand }}>待分摊费用 ¥{(spreadAsk.waitFee || 0).toFixed(2)}</b>（四项之和，仅计算显示，整批只摊一次）
                 </div>
               </div>
               <span onClick={() => !spreadBusy && setSpreadAsk(null)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 14 }}>✕</span>
             </div>
 
             <div style={{ padding: "12px 18px" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(160px,1.6fr) 56px 92px 56px 84px 76px 76px 76px 92px", background: "#1f3a68", fontSize: 10.5, color: "#fff", fontWeight: 600, borderRadius: 6 }}>
-                {["产品", "数量", "货值", "占比", "摊头程", "摊杂费", "摊关税", "摊保险", "到仓价"].map((h, hi) => (
-                  <div key={h} style={{ padding: "7px 8px", textAlign: hi === 0 || hi === 3 ? "left" : "right", borderRight: hi < 8 ? "1px solid #2a4a78" : "none" }}>{h}</div>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.5fr) 52px 62px 48px 74px 74px 74px 74px 78px 84px", background: "#1f3a68", fontSize: 10.5, color: "#fff", fontWeight: 600, borderRadius: 6 }}>
+                {["产品", "数量", "采购价", "占比", "摊头程", "摊杂费", "摊关税", "摊保险", "分摊费", "到仓价"].map((h, hi) => (
+                  <div key={h} style={{ padding: "7px 8px", textAlign: hi === 0 || hi === 3 ? "left" : "right", borderRight: hi < 9 ? "1px solid #2a4a78" : "none" }}>{h}</div>
                 ))}
               </div>
               {spreadAsk.plan.map((p, i) => (
-                <div key={p.id} style={{ display: "grid", gridTemplateColumns: "minmax(160px,1.6fr) 56px 92px 56px 84px 76px 76px 76px 92px", fontSize: 11.5, color: C.ink, borderTop: `1px solid ${C.line}`, background: i % 2 ? C.bg : "transparent" }}>
+                <div key={p.id} style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.5fr) 52px 62px 48px 74px 74px 74px 74px 78px 84px", fontSize: 11.5, color: C.ink, borderTop: `1px solid ${C.line}`, background: i % 2 ? C.bg : "transparent" }}>
                   <div style={{ padding: "6px 8px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderRight: `1px solid ${C.line}` }}>{p.name || "—"}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", borderRight: `1px solid ${C.line}` }}>{p.qty}</div>
-                  <div style={{ padding: "6px 8px", textAlign: "right", borderRight: `1px solid ${C.line}` }}>{p.goods.toFixed(2)}</div>
+                  <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.price}</div>
                   <div style={{ padding: "6px 8px", textAlign: "left", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.pct}%</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.f.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.m.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.d.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.i.toFixed(2)}</div>
+                  <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.share == null ? "—" : p.share.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, color: C.brand }}>
                     {p.landed == null ? "—" : "¥" + p.landed.toFixed(2)}
                   </div>
                 </div>
               ))}
-              <div style={{ marginTop: 10, fontSize: 10.5, color: C.faint, lineHeight: 1.6 }}>
-                公式：到仓价 =（该行货值 + 按货值占比摊到的 头程/杂费/关税/保险 + 该行分摊费）÷ 该行数量。写库只改「到仓价」这一列。
+              <div style={{ marginTop: 10, fontSize: 10.5, color: C.faint, lineHeight: 1.7 }}>
+                公式（2026-12-17 新口径）：商品货值 = 采购价×数量；待分摊费用 = 头程+杂费+关税+保险（整批只算一次 = ¥{spreadAsk.waitFee.toFixed(2)}，仅展示不落库）；
+                单件分摊费 = 商品货值 ÷ 整批总货值 × 待分摊费用 ÷ 数量；到仓价 = 采购价 + 单件分摊费。
+                <b style={{ color: C.sub }}>分摊费是计算结果，不再作为额外费用重复参与分摊</b>。写库同时更新「分摊费」「到仓价」两列。
               </div>
 
               <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
