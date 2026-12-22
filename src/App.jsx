@@ -688,7 +688,7 @@ export default function App() {
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
           ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
           // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["skumap", "SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
+          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
           ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
           // 库存对账: 库存减少 vs 订单出单，运营/财务/供应链可见 — KK 2026-11-26 定
           ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
@@ -731,7 +731,6 @@ export default function App() {
         {tab === "shipments" && <Shipments />}
         {tab === "inventory" && <InventoryStats />}
         {tab === "stockrecon" && <StockRecon />}
-        {tab === "skumap" && <SkuMapping />}
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
         {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
@@ -2235,11 +2234,8 @@ function Shipments() {
   };
   const discardBatchAll = () => { setBPending({}); setBPwdOpen(false); setBPwd(""); setBPwdErr(""); };
 
-  // —— 按货值占比摊分 (KK 2026-12-17 新口径): 批次级 头程/杂费/关税/保险 → 逐行分摊费+到仓价 ——
-  // 口径(KK 原文): 商品货值=采购价×数量; 待分摊费用=头程+杂费+关税+保险(整批只算一次);
-  //   单件分摊费 share_fee = 商品货值 ÷ 整批总货值 × 待分摊费用 ÷ 该商品数量;
-  //   到仓价 landed_cost = 采购价 + 单件分摊费。
-  // 注意: share_fee 是计算结果, 不再作为额外费用参与分摊(旧公式重复加了一次, 已废弃)。
+  // —— 按货值占比摊分 (KK 2026-11-19): 批次级 头程/杂费/关税/保险 → 逐行到仓价 ——
+  // 口径: 行到仓价 = (该行货值 + 该行按货值占比摊到的头程+杂费+关税+保险 + 该行分摊费) ÷ 该行数量
   const [spreadAsk, setSpreadAsk] = useState(null);
   const [spreadPwd, setSpreadPwd] = useState("");
   const [spreadErr, setSpreadErr] = useState("");
@@ -2252,23 +2248,18 @@ function Shipments() {
     const gD = Number(batchVal(g, "duty") || 0);
     const gI = Number(batchVal(g, "insurance_fee") || 0);
     if (gF + gM + gD + gI <= 0) { alert("该批次还没填「头程 / 杂费 / 关税 / 保险费」，先在批次头填了再摊。"); return; }
-    // 商品货值严格按 KK 口径 = 采购价 × 数量（不用库里可能被写脏的 goods_value 字段）
-    const base = g.rows.map(r => ({ r, goods: Number(r.qty || 0) * Number(r.purchase_price || 0) }));
+    const base = g.rows.map(r => ({ r, goods: Number(r.goods_value) || (Number(r.qty || 0) * Number(r.purchase_price || 0)) }));
     const totalGoods = base.reduce((a, x) => a + x.goods, 0);
-    if (totalGoods <= 0) { alert("该批次各行「采购价×数量」合计为 0，没法按货值摊。请先补采购价和数量。"); return; }
-    const waitFee = gF + gM + gD + gI;   // 待分摊费用 = 头程+杂费+关税+保险，整批只算一次
+    if (totalGoods <= 0) { alert("该批次各行都缺「货值」（也没有 采购价×数量 可兜底），没法按货值摊。"); return; }
     const plan = base.map(({ r, goods }) => {
       const w = goods / totalGoods;
       const f = +(gF * w).toFixed(2), m = +(gM * w).toFixed(2), d = +(gD * w).toFixed(2), i = +(gI * w).toFixed(2);
       const qty = Number(r.qty || 0);
-      const price = Number(r.purchase_price || 0);
-      // 单件分摊费 = 商品货值 ÷ 整批总货值 × 待分摊费用 ÷ 数量 (= 待分摊费用×采购价 ÷ 整批总货值)
-      const share = qty > 0 ? +((goods / totalGoods * waitFee) / qty).toFixed(2) : null;
-      const landed = share != null ? +(price + share).toFixed(2) : null;
-      return { id: r.id, name: r.product_name, qty, price, goods: +goods.toFixed(2), f, m, d, i, share, landed, waitFee, pct: +(w * 100).toFixed(1) };
+      const landed = qty > 0 ? +(((goods + f + m + d + i + Number(r.share_fee || 0)) / qty).toFixed(2)) : null;
+      return { id: r.id, name: r.product_name, qty, goods: +goods.toFixed(2), f, m, d, i, landed, pct: +(w * 100).toFixed(1) };
     });
     setSpreadPwd(""); setSpreadErr("");
-    setSpreadAsk({ groupKey: g.key, name: batchVal(g, "ship_batch") || "(无批次号)", plan, gF, gM, gD, gI, totalGoods, waitFee });
+    setSpreadAsk({ groupKey: g.key, name: batchVal(g, "ship_batch") || "(无批次号)", plan, gF, gM, gD, gI, totalGoods });
   };
 
   const applySpread = async () => {
@@ -2279,13 +2270,12 @@ function Shipments() {
     let bad = "";
     const written = [];
     for (const it of p.plan) {
-      if (it.landed == null || it.share == null) continue;
-      // 新口径: 分摊费 + 到仓价 两列一起写
-      const { error } = await supabase.from("shipments").update({ share_fee: it.share, landed_cost: it.landed }).eq("id", it.id);
+      if (it.landed == null) continue;
+      const { error } = await supabase.from("shipments").update({ landed_cost: it.landed }).eq("id", it.id);
       if (error) { bad = error.message; break; }
       written.push(it);
     }
-    if (written.length) setRows(prev => prev.map(r => { const hit = written.find(w => w.id === r.id); return hit ? { ...r, share_fee: hit.share, landed_cost: hit.landed } : r; }));
+    if (written.length) setRows(prev => prev.map(r => { const hit = written.find(w => w.id === r.id); return hit ? { ...r, landed_cost: hit.landed } : r; }));
     setSpreadBusy(false);
     if (bad) { setSpreadErr("写入失败: " + bad + (written.length ? `（已成功 ${written.length} 行）` : "")); return; }
     setSpreadAsk(null);
@@ -2870,7 +2860,7 @@ function Shipments() {
                             {c.k === "freight" && canEdit && (
                               <span
                                 onClick={e => { e.stopPropagation(); openSpread(g); }}
-                                title="新口径：按货值占比把 头程+杂费+关税+保险 摊到每行，重算「分摊费」和「到仓价」"
+                                title="按货值占比把 头程+杂费+关税+保险 摊到每行，自动算出「到仓价」"
                                 style={{ marginLeft: "auto", flexShrink: 0, fontSize: 9, padding: "1px 5px", borderRadius: 4, border: `1px solid ${locked ? C.faint : C.brand}66`, color: locked ? C.faint : C.brand, cursor: "pointer", fontWeight: 700, lineHeight: 1.4 }}>摊</span>
                             )}
                           </>
@@ -3298,7 +3288,7 @@ function Shipments() {
         </div>
       )}
 
-      {/* 按货值摊分: 预览 + 密码确认 (KK 2026-12-17 新口径) */}
+      {/* 按货值摊分: 预览 + 密码确认 (KK 2026-11-19) */}
       {spreadAsk && (
         <div onClick={() => !spreadBusy && setSpreadAsk(null)}
           style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.62)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 123 }}>
@@ -3306,42 +3296,38 @@ function Shipments() {
             style={{ width: "min(1000px, 95vw)", maxHeight: "88vh", overflow: "auto", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, boxShadow: "0 18px 50px rgba(0,0,0,.4)" }}>
             <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "flex-start" }}>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>按新口径重算分摊费 / 到仓价</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>按货值占比摊分 → 到仓价</div>
                 <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
                   批次 <b style={{ color: C.sub }}>{spreadAsk.name}</b> · 批货值 ¥{spreadAsk.totalGoods.toFixed(2)}
                   {" · "}头程 {spreadAsk.gF} / 杂费 {spreadAsk.gM} / 关税 {spreadAsk.gD} / 保险 {spreadAsk.gI}
-                  {" · "}<b style={{ color: C.brand }}>待分摊费用 ¥{(spreadAsk.waitFee || 0).toFixed(2)}</b>（四项之和，仅计算显示，整批只摊一次）
                 </div>
               </div>
               <span onClick={() => !spreadBusy && setSpreadAsk(null)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 14 }}>✕</span>
             </div>
 
             <div style={{ padding: "12px 18px" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.5fr) 52px 62px 48px 74px 74px 74px 74px 78px 84px", background: "#1f3a68", fontSize: 10.5, color: "#fff", fontWeight: 600, borderRadius: 6 }}>
-                {["产品", "数量", "采购价", "占比", "摊头程", "摊杂费", "摊关税", "摊保险", "分摊费", "到仓价"].map((h, hi) => (
-                  <div key={h} style={{ padding: "7px 8px", textAlign: hi === 0 || hi === 3 ? "left" : "right", borderRight: hi < 9 ? "1px solid #2a4a78" : "none" }}>{h}</div>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(160px,1.6fr) 56px 92px 56px 84px 76px 76px 76px 92px", background: "#1f3a68", fontSize: 10.5, color: "#fff", fontWeight: 600, borderRadius: 6 }}>
+                {["产品", "数量", "货值", "占比", "摊头程", "摊杂费", "摊关税", "摊保险", "到仓价"].map((h, hi) => (
+                  <div key={h} style={{ padding: "7px 8px", textAlign: hi === 0 || hi === 3 ? "left" : "right", borderRight: hi < 8 ? "1px solid #2a4a78" : "none" }}>{h}</div>
                 ))}
               </div>
               {spreadAsk.plan.map((p, i) => (
-                <div key={p.id} style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.5fr) 52px 62px 48px 74px 74px 74px 74px 78px 84px", fontSize: 11.5, color: C.ink, borderTop: `1px solid ${C.line}`, background: i % 2 ? C.bg : "transparent" }}>
+                <div key={p.id} style={{ display: "grid", gridTemplateColumns: "minmax(160px,1.6fr) 56px 92px 56px 84px 76px 76px 76px 92px", fontSize: 11.5, color: C.ink, borderTop: `1px solid ${C.line}`, background: i % 2 ? C.bg : "transparent" }}>
                   <div style={{ padding: "6px 8px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderRight: `1px solid ${C.line}` }}>{p.name || "—"}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", borderRight: `1px solid ${C.line}` }}>{p.qty}</div>
-                  <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.price}</div>
+                  <div style={{ padding: "6px 8px", textAlign: "right", borderRight: `1px solid ${C.line}` }}>{p.goods.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "left", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.pct}%</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.f.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.m.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.d.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.i.toFixed(2)}</div>
-                  <div style={{ padding: "6px 8px", textAlign: "right", color: C.sub, borderRight: `1px solid ${C.line}` }}>{p.share == null ? "—" : p.share.toFixed(2)}</div>
                   <div style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, color: C.brand }}>
                     {p.landed == null ? "—" : "¥" + p.landed.toFixed(2)}
                   </div>
                 </div>
               ))}
-              <div style={{ marginTop: 10, fontSize: 10.5, color: C.faint, lineHeight: 1.7 }}>
-                公式（2026-12-17 新口径）：商品货值 = 采购价×数量；待分摊费用 = 头程+杂费+关税+保险（整批只算一次 = ¥{spreadAsk.waitFee.toFixed(2)}，仅展示不落库）；
-                单件分摊费 = 商品货值 ÷ 整批总货值 × 待分摊费用 ÷ 数量；到仓价 = 采购价 + 单件分摊费。
-                <b style={{ color: C.sub }}>分摊费是计算结果，不再作为额外费用重复参与分摊</b>。写库同时更新「分摊费」「到仓价」两列。
+              <div style={{ marginTop: 10, fontSize: 10.5, color: C.faint, lineHeight: 1.6 }}>
+                公式：到仓价 =（该行货值 + 按货值占比摊到的 头程/杂费/关税/保险 + 该行分摊费）÷ 该行数量。写库只改「到仓价」这一列。
               </div>
 
               <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -10230,172 +10216,6 @@ function LegacyCostBook({ plat, month }) {
 // ═══════════════ 库存对账：每天库存减少 vs 当天订单出单（KK 2026-11-26） ═══════════════
 // 数据链：cd_sync 拉库存/订单 → push_cd_to_west 写 inventory → cd_recon 存快照+对账
 // 判定：可卖量减少 = 订单件数 → 一致；少减 = 有入库/退货回仓（不算异常）；多减 = 需人工核对
-// ═══════════════ 在线SKU映射管理 (2026-12-16 KK) ═══════════════
-function SkuMapping() {
-  const EMPTY = { category: "", tag: "", product_name: "", warehouse_sku: "", amazon_asin: "", cd_id: "", mano_ean: "" };
-  const [rows, setRows] = useState([]);
-  const [loaded, setLoaded] = useState(false);
-  const [err, setErr] = useState("");
-  const [q, setQ] = useState("");
-  const [editId, setEditId] = useState(null);   // null | "new" | uuid
-  const [form, setForm] = useState(EMPTY);
-  const [busy, setBusy] = useState(false);
-
-  const load = () => {
-    supabase.from("sku_mapping").select("*").order("product_name", { ascending: true })
-      .then(({ data, error }) => {
-        setLoaded(true);
-        if (error) { setErr(error.message); setRows([]); return; }
-        setErr("");
-        setRows(data || []);
-      });
-  };
-  useEffect(() => { load(); }, []);
-
-  const startAdd = () => { setForm(EMPTY); setEditId("new"); setErr(""); };
-  const startEdit = (r) => {
-    setForm({
-      category: r.category || "", tag: r.tag || "",
-      product_name: r.product_name || "", warehouse_sku: r.warehouse_sku || "",
-      amazon_asin: r.amazon_asin || "", cd_id: r.cd_id || "", mano_ean: r.mano_ean || "",
-    });
-    setEditId(r.id);
-  };
-  const cancelEdit = () => { setEditId(null); setForm(EMPTY); };
-  const setF = (k, v) => setForm(p => ({ ...p, [k]: v }));
-
-  const save = async () => {
-    if (busy) return;
-    const payload = {
-      category: form.category.trim(), tag: form.tag.trim(),
-      product_name: form.product_name.trim(), warehouse_sku: form.warehouse_sku.trim(),
-      amazon_asin: form.amazon_asin.trim(), cd_id: form.cd_id.trim(), mano_ean: form.mano_ean.trim(),
-    };
-    if (!payload.product_name) { alert("请填写产品名字"); return; }
-    setBusy(true);
-    const res = editId === "new"
-      ? await supabase.from("sku_mapping").insert(payload)
-      : await supabase.from("sku_mapping").update({ ...payload, updated_at: new Date().toISOString() }).eq("id", editId);
-    setBusy(false);
-    if (res.error) { alert("保存失败：" + res.error.message); return; }
-    setEditId(null); setForm(EMPTY); load();
-  };
-
-  const del = async (r) => {
-    if (!window.confirm(`确认删除「${r.product_name || "未命名"}」这条映射？`)) return;
-    const { error } = await supabase.from("sku_mapping").delete().eq("id", r.id);
-    if (error) { alert("删除失败：" + error.message); return; }
-    load();
-  };
-
-  const kw = q.trim().toLowerCase();
-  const view = rows.filter(r => !kw || [r.category, r.tag, r.product_name, r.warehouse_sku, r.amazon_asin, r.cd_id, r.mano_ean]
-    .some(v => String(v || "").toLowerCase().includes(kw)));
-
-  const inp = { width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" };
-  const th = { padding: "10px 12px", fontSize: 12, color: "#fff", fontWeight: 600, textAlign: "left", borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
-  const td = { padding: "8px 12px", borderRight: `1px solid ${C.line}`, verticalAlign: "middle" };
-  const code = { fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 };
-  const btn = { padding: "4px 10px", borderRadius: 6, fontSize: 11, cursor: "pointer", background: "transparent" };
-
-  const editorRow = (isNew) => (
-    <tr style={{ background: "#f0faf8" }}>
-      <td style={td}><input value={form.category} onChange={e => setF("category", e.target.value)} placeholder="类目" style={inp} /></td>
-      <td style={td}><input value={form.tag} onChange={e => setF("tag", e.target.value)} placeholder="标记" style={inp} /></td>
-      <td style={td}><input autoFocus value={form.product_name} onChange={e => setF("product_name", e.target.value)} placeholder="产品名字（必填）" style={inp} /></td>
-      <td style={td}><input value={form.warehouse_sku} onChange={e => setF("warehouse_sku", e.target.value)} placeholder="仓库SKU" style={{ ...inp, ...code }} /></td>
-      <td style={td}><input value={form.amazon_asin} onChange={e => setF("amazon_asin", e.target.value)} placeholder="亚马逊ASIN" style={{ ...inp, ...code }} /></td>
-      <td style={td}><input value={form.cd_id} onChange={e => setF("cd_id", e.target.value)} placeholder="CD ID" style={{ ...inp, ...code }} /></td>
-      <td style={td}><input value={form.mano_ean} onChange={e => setF("mano_ean", e.target.value)} placeholder="Mano EAN" style={{ ...inp, ...code }} /></td>
-      <td style={{ ...td, borderRight: "none", whiteSpace: "nowrap" }}>
-        <button onClick={save} disabled={busy} style={{ ...btn, background: C.brand, color: "#fff", border: "none", fontWeight: 600, marginRight: 6 }}>{busy ? "保存中…" : "保存"}</button>
-        <button onClick={cancelEdit} style={{ ...btn, color: C.sub, border: `1px solid ${C.line}` }}>取消</button>
-      </td>
-    </tr>
-  );
-
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
-        <div>
-          <div style={{ fontSize: 17, fontWeight: 700 }}>在线SKU映射管理</div>
-          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>维护产品名字 ↔ 仓库SKU ↔ 亚马逊ASIN ↔ CD ID ↔ Mano EAN 的对应关系，保存后实时生效。</div>
-        </div>
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜索产品 / 仓库SKU / ASIN / CD ID / EAN"
-            style={{ width: 290, padding: "8px 12px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 12, color: C.ink, outline: "none" }} />
-          <button onClick={startAdd} disabled={editId === "new"}
-            style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: C.brand, color: "#fff", fontSize: 12, fontWeight: 600, cursor: editId === "new" ? "default" : "pointer", opacity: editId === "new" ? 0.55 : 1 }}>＋ 新增映射</button>
-        </div>
-      </div>
-
-      {err && (
-        <div style={{ background: "#b8433a18", border: "1px solid #b8433a66", borderRadius: 8, padding: "10px 14px", marginBottom: 12, fontSize: 12, color: "#b8433a" }}>
-          读取失败（请确认已执行 sql/sku_mapping_20261216.sql）：{err}
-        </div>
-      )}
-
-      {!loaded ? (
-        <div style={{ padding: 30, textAlign: "center", color: C.faint, fontSize: 12 }}>加载中…</div>
-      ) : (
-        <>
-          <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>
-            共 <b style={{ color: C.ink }}>{rows.length}</b> 条映射{kw ? `，筛选命中 ${view.length} 条` : ""}
-          </div>
-          <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 1160 }}>
-                <thead>
-                  <tr style={{ background: "#1f3a68" }}>
-                    <th style={{ ...th, width: "8%" }}>类目</th>
-                    <th style={{ ...th, width: "8%" }}>标记</th>
-                    <th style={{ ...th, width: "20%" }}>产品名字</th>
-                    <th style={{ ...th, width: "14%" }}>仓库SKU</th>
-                    <th style={{ ...th, width: "13%" }}>亚马逊ASIN</th>
-                    <th style={{ ...th, width: "13%" }}>CD ID</th>
-                    <th style={{ ...th, width: "14%" }}>Mano EAN</th>
-                    <th style={{ ...th, width: "10%", borderRight: "none" }}>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {editId === "new" && editorRow(true)}
-                  {view.map((r, i) => {
-                    if (editId === r.id) return <React.Fragment key={r.id}>{editorRow(false)}</React.Fragment>;
-                    const bg = i % 2 ? C.bg : C.panel;
-                    const val = (s) => s ? <span style={code}>{s}</span> : <span style={{ color: C.faint }}>—</span>;
-                    return (
-                      <tr key={r.id} style={{ background: bg, borderTop: `1px solid ${C.line}` }}>
-                        <td style={td}>{r.category ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#1f3a6812", color: "#1f3a68", fontSize: 11, fontWeight: 600 }}>{r.category}</span> : <span style={{ color: C.faint }}>—</span>}</td>
-                        <td style={td}>{r.tag ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#0f8a7c18", color: "#0f8a7c", fontSize: 11, fontWeight: 600 }}>{r.tag}</span> : <span style={{ color: C.faint }}>—</span>}</td>
-                        <td style={{ ...td, fontWeight: 600 }}>{r.product_name || "—"}</td>
-                        <td style={td}>{val(r.warehouse_sku)}</td>
-                        <td style={td}>{val(r.amazon_asin)}</td>
-                        <td style={td}>{val(r.cd_id)}</td>
-                        <td style={td}>{val(r.mano_ean)}</td>
-                        <td style={{ ...td, borderRight: "none", whiteSpace: "nowrap" }}>
-                          <button onClick={() => startEdit(r)} disabled={editId !== null} style={{ ...btn, color: C.brand, border: `1px solid ${C.brand}66`, marginRight: 6, opacity: editId !== null ? 0.45 : 1 }}>编辑</button>
-                          <button onClick={() => del(r)} style={{ ...btn, color: "#b8433a", border: "1px solid #b8433a66" }}>删除</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {view.length === 0 && editId !== "new" && (
-                    <tr>
-                      <td colSpan={8} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
-                        {rows.length === 0 ? "暂无SKU映射，点右上「＋ 新增映射」开始维护" : "没有匹配搜索条件的映射"}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 function StockRecon() {
   const [role, setRole] = useState(null);
   const [days, setDays] = useState([]);
@@ -12550,8 +12370,8 @@ function Shelf() {
         </select>
       </div>
 
-      {plat === "manomano" && <OfficialShelf plat="manomano" />}
-      {plat === "cd" && <OfficialShelf plat="cd" />}
+      {plat === "manomano" && <OfficialShelf plat="manomano" canEditSt={sCatSt} me={shelfEmail} />}
+      {plat === "cd" && <OfficialShelf plat="cd" canEditSt={sCatSt} me={shelfEmail} />}
 
       <div style={{ display: plat === "amz" ? "flex" : "none", flexDirection: "column", gap: 10 }}>
         {brands.map(b => {
@@ -12895,7 +12715,9 @@ function Shelf() {
 // ManoMano: public/mm_cats.json ← partnersapi /api/v1/products/categories（4 级，finalNode 可挂 offer）
 // Cdiscount: public/cd_cats.json ← Octopia seller/v2 /categories（3 级，L3 可挂商品；中文只翻前两级）
 // 显示: 官方法语（中文）; i=ID n=原名 z=中文 l=层级 f=可挂货 c=子节点
-function OfficialShelf({ plat }) {
+// 交互同亚马逊: 点行只展开下一级; 点行尾 ▸ 三角 → 右侧弹出栏（判断 / 调研报告 / 分析记录）
+// 弹出的内容存 official_cat_meta（主键 platform+cat_id）；官方树本身是静态 json 不落库
+function OfficialShelf({ plat, canEditSt, me }) {
   const cfg = plat === "cd"
     ? { file: "/cd_cats.json", title: "Cdiscount 官方类目树", note: "点开逐级看 · 法语（中文）· 仅前两级带中文，末级按需补" }
     : { file: "/mm_cats.json", title: "ManoMano 官方类目树", note: "点开逐级看 · 名称＝官方法语（中文）" };
@@ -12903,8 +12725,10 @@ function OfficialShelf({ plat }) {
   const [err, setErr] = useState(null);
   const [open, setOpen] = useState({});
   const [q, setQ] = useState("");
+  const [side, setSide] = useState(null);      // { node, path } 弹出栏当前节点
+  const [metas, setMetas] = useState({});      // cat_id → st（树上状态点用）
   useEffect(() => {
-    setData(null); setErr(null); setOpen({}); setQ("");
+    setData(null); setErr(null); setOpen({}); setQ(""); setSide(null); setMetas({});
     (async () => {
       try {
         const r = await fetch(cfg.file);
@@ -12912,7 +12736,14 @@ function OfficialShelf({ plat }) {
         setData(await r.json());
       } catch (e) { console.error(cfg.file + " load err:", e); setErr(String(e)); }
     })();
-  }, [cfg.file]);
+    (async () => {
+      const { data: rows, error } = await supabase.from("official_cat_meta").select("cat_id,st").eq("platform", plat);
+      if (error) { console.error("official_cat_meta load err:", error); return; }
+      const m = {};
+      (rows || []).forEach(r => { m[r.cat_id] = r.st; });
+      setMetas(m);
+    })();
+  }, [cfg.file, plat]);
 
   // 每个节点下的末级类目数
   const counts = useMemo(() => {
@@ -12940,21 +12771,28 @@ function OfficialShelf({ plat }) {
     return filt(data.tree);
   }, [data, kw]);
 
-  const row = (n, depth) => {
+  const row = (n, depth, trail) => {
     const kids = n.c || [];
     const isOpen = kw ? true : !!open[n.i];
+    const pathArr = trail || [];
+    const pathStr = [...pathArr, n.n].filter(Boolean).join(" › ");
+    const stInfo = metas[String(n.i)] ? (SHELF_ST[metas[String(n.i)]] || null) : null;
     return (
       <div key={n.i}>
         <div onClick={() => kids.length && setOpen(s => ({ ...s, [n.i]: !s[n.i] }))}
           style={{ display: "flex", alignItems: "center", gap: 8, padding: `8px 16px 8px ${16 + depth * 18}px`, cursor: kids.length ? "pointer" : "default", borderTop: depth ? `1px solid ${C.line}` : "none", background: depth % 2 ? C.panel : "transparent" }}>
           {kids.length ? <Caret open={isOpen} small /> : <span style={{ width: 12, display: "inline-block" }} />}
+          {stInfo && <span title={`已判断：${stInfo.label}`} style={{ width: 7, height: 7, borderRadius: 2, background: stInfo.color, flex: "0 0 auto" }} />}
           <span style={{ fontSize: 13, color: C.ink }}>{n.n}</span>
           {n.z && <span style={{ fontSize: 12, color: C.sub }}>（{n.z}）</span>}
           {n.f && <span style={{ marginLeft: 6, padding: "1px 6px", borderRadius: 4, fontSize: 10, background: "#0f8b7e22", color: "#0f8b7e", border: "1px solid #0f8b7e44" }}>可挂货</span>}
           <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>{kids.length ? `${counts.get(n.i) || 0} 末级` : ""}</span>
           <span style={{ fontSize: 10, color: C.faint, minWidth: 46, textAlign: "right" }}>L{n.l} · {n.i}</span>
+          <span onClick={(e) => { e.stopPropagation(); setSide({ node: n, path: pathStr }); }}
+            title="打开类目弹出栏：判断 / 调研报告 / 分析记录"
+            style={{ minWidth: 22, height: 20, padding: "0 6px", borderRadius: 5, display: "inline-flex", alignItems: "center", justifyContent: "center", color: C.brand, border: `1px solid ${C.line}`, background: C.panel, cursor: "pointer", fontSize: 11, lineHeight: 1, flex: "0 0 auto" }}>▸</span>
         </div>
-        {isOpen && kids.map(k => row(k, depth + 1))}
+        {isOpen && kids.map(k => row(k, depth + 1, [...pathArr, n.n]))}
       </div>
     );
   };
@@ -12964,18 +12802,273 @@ function OfficialShelf({ plat }) {
 
   const st = data.stat || {};
   return (
-    <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 16px", flexWrap: "wrap" }}>
-        <span style={{ fontSize: 15, fontWeight: 700 }}>{cfg.title}</span>
-        <span style={{ fontSize: 11, color: C.sub }}>
-          {Object.keys(st.levels || {}).length} 级 · {st.nodes} 节点 · {st.final} 个可挂货末级类目 · {st.zh || 0} 条中文
-        </span>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜类目 / ID（法语或中文都行）"
-          style={{ marginLeft: "auto", width: 240, padding: "7px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 8, color: C.ink, fontSize: 12, outline: "none" }} />
-        <span style={{ fontSize: 11, color: C.faint }}>{cfg.note}</span>
+    <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+      <div style={{ flex: 1, minWidth: 0, background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 16px", flexWrap: "wrap" }}>
+          <span style={{ fontSize: 15, fontWeight: 700 }}>{cfg.title}</span>
+          <span style={{ fontSize: 11, color: C.sub }}>
+            {Object.keys(st.levels || {}).length} 级 · {st.nodes} 节点 · {st.final} 个可挂货末级类目 · {st.zh || 0} 条中文
+          </span>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜类目 / ID（法语或中文都行）"
+            style={{ marginLeft: "auto", width: 240, padding: "7px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 8, color: C.ink, fontSize: 12, outline: "none" }} />
+          <span style={{ fontSize: 11, color: C.faint }}>{cfg.note}</span>
+        </div>
+        <div style={{ borderTop: `1px solid ${C.line}`, maxHeight: "72vh", overflow: "auto" }}>
+          {view.length ? view.map(n => row(n, 0)) : <div style={{ padding: "18px 16px", fontSize: 12, color: C.faint }}>没搜到「{q}」</div>}
+        </div>
       </div>
-      <div style={{ borderTop: `1px solid ${C.line}`, maxHeight: "72vh", overflow: "auto" }}>
-        {view.length ? view.map(n => row(n, 0)) : <div style={{ padding: "18px 16px", fontSize: 12, color: C.faint }}>没搜到「{q}」</div>}
+      {side && (
+        <OfficialCatSide plat={plat} node={side.node} path={side.path} canEditSt={canEditSt} me={me}
+          onClose={() => setSide(null)} onSaved={(cid, stv) => setMetas(m => ({ ...m, [cid]: stv }))} />
+      )}
+    </div>
+  );
+}
+
+// 第三方平台官方类目 · 弹出栏 (KK 2026-12-22, 仿亚马逊 CatSidePanel)
+// 四块: ① 官方类目信息(无关联产品) ② 调研报告外链 ③ 这个类目怎么判 ④ 分析记录(追加式)
+// 数据存 official_cat_meta (platform + cat_id 主键)；判断权限同亚马逊类目状态 sCatSt
+function OfficialCatSide({ plat, node, path, canEditSt, me, onClose, onSaved }) {
+  const cid = String(node.i);
+  const [meta, setMeta] = useState(null);
+  const [repForm, setRepForm] = useState(null);
+  const [anaText, setAnaText] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setMeta(null); setRepForm(null); setAnaText("");
+    (async () => {
+      const { data, error } = await supabase.from("official_cat_meta").select("st,reports,analysis").eq("platform", plat).eq("cat_id", cid).maybeSingle();
+      if (!alive) return;
+      if (error) console.error("official_cat_meta load err:", error);
+      setMeta(data
+        ? { st: data.st || "ready", reports: Array.isArray(data.reports) ? data.reports : [], analysis: Array.isArray(data.analysis) ? data.analysis : [] }
+        : { st: "ready", reports: [], analysis: [] });
+    })();
+    return () => { alive = false; };
+  }, [plat, cid]);
+
+  useEffect(() => {
+    const h = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [onClose]);
+
+  if (!node) return null;
+
+  const cur = meta || { st: "ready", reports: [], analysis: [] };
+  const reports = Array.isArray(cur.reports) ? cur.reports : [];
+  const analysis = Array.isArray(cur.analysis) ? cur.analysis : [];
+  const stInfo = SHELF_ST[cur.st] || { label: cur.st, color: C.faint };
+
+  const box = { background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14, marginBottom: 12 };
+  const lbl = { fontSize: 11, color: C.sub, fontWeight: 700, letterSpacing: ".05em", marginBottom: 10, display: "flex", alignItems: "center", gap: 8 };
+  const inp = { width: "100%", padding: "8px 10px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 7, color: C.ink, fontSize: 12.5, outline: "none", boxSizing: "border-box", marginBottom: 8 };
+  const btnP = { padding: "7px 14px", background: C.brand, color: "#fff", border: "none", borderRadius: 7, fontSize: 12.5, cursor: "pointer", fontWeight: 600 };
+  const btnG = { padding: "7px 14px", background: "transparent", color: C.sub, border: `1px solid ${C.line}`, borderRadius: 7, fontSize: 12.5, cursor: "pointer" };
+
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const fmt = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+
+  const persist = async (patch) => {
+    const next = { st: cur.st, reports, analysis, ...patch };
+    setBusy(true);
+    const { error } = await supabase.from("official_cat_meta").upsert({
+      platform: plat, cat_id: cid, cat_name: node.n || "", cat_path: path || "",
+      st: next.st, reports: next.reports, analysis: next.analysis,
+      updated_by: me || "", updated_at: new Date().toISOString(),
+    }, { onConflict: "platform,cat_id" });
+    setBusy(false);
+    if (error) { alert("保存失败: " + error.message); return false; }
+    setMeta(next);
+    if (onSaved) onSaved(cid, next.st);
+    return true;
+  };
+
+  const saveSt = async (newSt) => {
+    if (!canEditSt) { alert("无权修改判断：仅管理员/法国、成都·供应链可改"); return; }
+    if (cur.st === newSt) return;
+    await persist({ st: newSt });
+  };
+
+  const saveReport = async () => {
+    const f = repForm || {};
+    if (!String(f.title || "").trim() && !String(f.url || "").trim()) { alert("标题或链接至少填一个"); return; }
+    const rec = {
+      id: newId(), title: String(f.title || "").trim(), url: String(f.url || "").trim(),
+      verdict: f.verdict || null, summary: String(f.summary || "").trim(),
+      author: me || "", at: new Date().toISOString(),
+    };
+    const ok = await persist({ reports: [rec, ...reports] });
+    if (ok) setRepForm(null);
+  };
+
+  const delReport = async (id) => {
+    if (!confirm("删除这条报告记录？")) return;
+    await persist({ reports: reports.filter(r => r.id !== id) });
+  };
+
+  const saveAnalysis = async () => {
+    if (!anaText.trim()) { alert("先写点内容"); return; }
+    const rec = { id: newId(), body: anaText.trim(), author: me || "", at: new Date().toISOString() };
+    const ok = await persist({ analysis: [rec, ...analysis] });
+    if (ok) setAnaText("");
+  };
+
+  const delAnalysis = async (id) => {
+    if (!confirm("删除这条分析？")) return;
+    await persist({ analysis: analysis.filter(a => a.id !== id) });
+  };
+
+  return (
+    <div style={{
+      width: 400, flexShrink: 0, position: "sticky", top: 10,
+      maxHeight: "calc(100vh - 132px)", minHeight: 380,
+      background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10,
+      display: "flex", flexDirection: "column", overflow: "hidden",
+    }}>
+      {/* 头部 */}
+      <div style={{ padding: "15px 16px 11px", borderBottom: `1px solid ${C.line}`, background: C.panel, flex: "0 0 auto" }}>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 15, fontWeight: 700, color: C.ink, lineHeight: 1.35 }}>{node.n}{node.z ? ` ${node.z}` : ""}</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 5, fontSize: 10.5, color: C.faint, flexWrap: "wrap" }}>
+              <span style={{ width: 7, height: 7, borderRadius: 2, background: stInfo.color, display: "inline-block" }} />
+              <span>{stInfo.label}</span>
+              <span>·</span>
+              <span>L{node.l}</span>
+              {node.f && <><span>·</span><span>可挂货末级</span></>}
+            </div>
+            <div title={path} style={{ fontSize: 10.5, color: C.faint, marginTop: 5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{path}</div>
+          </div>
+          <button onClick={onClose} title="收起 (Esc)"
+            style={{ cursor: "pointer", flex: "0 0 auto", fontSize: 11, padding: "3px 9px", borderRadius: 6,
+              background: "transparent", border: `1px solid ${C.line}`, color: C.sub }}>收起</button>
+        </div>
+      </div>
+
+      {/* 内容 */}
+      <div style={{ flex: 1, overflowY: "auto", padding: "14px 15px 22px" }}>
+
+        {/* ① 官方类目信息（官方树不挂 shelf 产品） */}
+        <div style={box}>
+          <div style={lbl}>官方类目</div>
+          <div style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.9 }}>
+            <div>类目 ID　<span style={{ color: C.ink, fontFamily: "monospace" }}>{node.i}</span></div>
+            <div>层级　L{node.l}{node.f ? " · 可挂货末级" : ""}</div>
+            <div>名称　{node.n}{node.z ? `（${node.z}）` : ""}</div>
+            <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>官方类目树不关联亚马逊货架产品</div>
+          </div>
+        </div>
+
+        {/* ② 调研报告外链 */}
+        <div style={box}>
+          <div style={lbl}>
+            调研报告
+            <span style={{ color: C.faint, fontWeight: 500 }}>{reports.length} 条</span>
+            {!repForm && (
+              <span onClick={() => setRepForm({ title: "", url: "", verdict: "", summary: "" })}
+                style={{ marginLeft: "auto", color: C.brand, cursor: "pointer", fontWeight: 600 }}>+ 添加</span>
+            )}
+          </div>
+          {reports.length === 0 && !repForm && (
+            <div style={{ fontSize: 12, color: C.faint }}>还没有报告。点「+ 添加」贴一条外链。</div>
+          )}
+          {reports.map(r => {
+            const v = REPORT_VERDICT[r.verdict];
+            return (
+              <div key={r.id} style={{ background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, marginBottom: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 5 }}>
+                  {v && <span style={{ fontSize: 10, padding: "1px 7px", borderRadius: 9, border: `1px solid ${v.color}`, color: v.color, fontWeight: 600 }}>{v.label}</span>}
+                  <span style={{ fontSize: 10.5, color: C.faint }}>{fmt(r.at)}{r.author ? " · " + r.author : ""}</span>
+                  <span onClick={() => delReport(r.id)} title="删除"
+                    style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 13 }}>×</span>
+                </div>
+                <div style={{ fontSize: 13, color: C.ink, fontWeight: 600, marginBottom: 4, lineHeight: 1.4 }}>{r.title || r.url}</div>
+                {r.summary && <div style={{ fontSize: 11.5, color: C.sub, lineHeight: 1.55, marginBottom: 6 }}>{r.summary}</div>}
+                {r.url && (
+                  <a href={r.url} target="_blank" rel="noreferrer"
+                    style={{ fontSize: 11.5, color: C.brand, textDecoration: "none" }}>打开报告 ›</a>
+                )}
+              </div>
+            );
+          })}
+          {repForm && (
+            <div style={{ background: C.panel2, border: `1px solid ${C.brand}`, borderRadius: 8, padding: 10 }}>
+              <input autoFocus value={repForm.title} placeholder="报告标题（如 德国蒸汽清洁机市场调研）"
+                onChange={(e) => setRepForm({ ...repForm, title: e.target.value })} style={inp} />
+              <input value={repForm.url} placeholder="链接 https://..."
+                onChange={(e) => setRepForm({ ...repForm, url: e.target.value })} style={inp} />
+              <select value={repForm.verdict} onChange={(e) => setRepForm({ ...repForm, verdict: e.target.value })}
+                style={{ ...inp, cursor: "pointer" }}>
+                <option value="">结论：不填</option>
+                <option value="fit">适合做</option>
+                <option value="hold">待定</option>
+                <option value="unfit">已否掉</option>
+              </select>
+              <textarea value={repForm.summary} placeholder="一句话结论" rows={2}
+                onChange={(e) => setRepForm({ ...repForm, summary: e.target.value })}
+                style={{ ...inp, resize: "vertical", fontFamily: "inherit" }} />
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={() => setRepForm(null)} style={btnG}>取消</button>
+                <button onClick={saveReport} disabled={busy} style={{ ...btnP, opacity: busy ? .6 : 1 }}>{busy ? "保存中…" : "保存"}</button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* ③ 判断选项 */}
+        <div style={box}>
+          <div style={lbl}>这个类目怎么判
+            {!canEditSt && <span style={{ color: C.faint, fontWeight: 500 }}>（只读：仅管理员/法国、成都·供应链可改）</span>}
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {CAT_VERDICT_OPTS.map(o => {
+              const on = cur.st === o.k;
+              const col = (SHELF_ST[o.k] || {}).color || C.faint;
+              return (
+                <div key={o.k} onClick={() => { if (!on) saveSt(o.k); }}
+                  title={o.desc}
+                  style={{
+                    padding: "8px 14px", borderRadius: 8, fontSize: 12.5, cursor: on || !canEditSt ? "default" : "pointer",
+                    border: `1px solid ${on ? col : C.line}`,
+                    background: on ? `${col}22` : C.panel2,
+                    color: on ? col : C.sub, fontWeight: on ? 700 : 400,
+                    opacity: canEditSt ? 1 : .55,
+                  }}>
+                  {o.label}{on ? " ✓" : ""}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ④ 分析记录 */}
+        <div style={box}>
+          <div style={lbl}>分析记录
+            <span style={{ color: C.faint, fontWeight: 500 }}>{analysis.length} 条 · 追加式</span>
+          </div>
+          <textarea value={anaText} onChange={(e) => setAnaText(e.target.value)} rows={3}
+            placeholder="写一段对这个类目的分析（市场、竞品、供应链……）。保存后追加为一条记录，不会覆盖旧的。"
+            style={{ ...inp, resize: "vertical", fontFamily: "inherit", lineHeight: 1.6 }} />
+          <button onClick={saveAnalysis} disabled={busy} style={{ ...btnP, opacity: busy ? .6 : 1, marginBottom: analysis.length ? 12 : 0 }}>
+            {busy ? "保存中…" : "保存这条分析"}
+          </button>
+          {analysis.map(a => (
+            <div key={a.id} style={{ background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, marginBottom: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 5 }}>
+                <span style={{ fontSize: 10.5, color: C.faint }}>{fmt(a.at)}{a.author ? " · " + a.author : ""}</span>
+                <span onClick={() => delAnalysis(a.id)} style={{ marginLeft: "auto", cursor: "pointer", color: C.faint, fontSize: 13 }}>×</span>
+              </div>
+              <div style={{ fontSize: 12.5, color: C.ink, lineHeight: 1.65, whiteSpace: "pre-wrap" }}>{a.body}</div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -13734,13 +13827,6 @@ const adxDiv = (a, b) => (a != null && b ? a / b : null);
 const adxTime = (s) => (s ? s.slice(5).replace("-", "/") : "待定");
 const adxRange = (a) => (a || []).map(adxTime).join(" – ");
 const adxDelta = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + adxNum(v));
-const adxStamp = (s) => {
-  if (!s) return "—";
-  const d = new Date(s);
-  if (isNaN(d.getTime())) return String(s);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-};
 
 function adxTotal(rs) {
   if (!rs || !rs.length) return null;
@@ -13896,14 +13982,9 @@ const ADX_CSS = `
 .adx .legend i.blue{background:#28589d;height:3px;vertical-align:middle}
 .adx .close{font-size:22px;line-height:1;border:0;color:var(--sub)}
 .adx .adx-ov{position:fixed;inset:0;background:#152a4780;z-index:900;display:flex}
+.adx .adx-ov.right{justify-content:flex-end}
 .adx .adx-ov.center{align-items:center;justify-content:center;padding:16px}
-/* 详情在点击行下方整行展开，不遮罩不弹出 (KK 2026-12-16) */
-.adx .adx-inline-detail>td{padding:0;background:#f3f6fb;border-bottom:1px solid var(--line);white-space:normal}
-.adx .adx-drawer{width:100%;max-width:100%;min-width:0;background:#f3f6fb;border:0;border-radius:0;box-shadow:inset 0 1px 3px #1229430a}
-.adx .fold-tri{border:0;background:transparent;color:var(--teal);font-size:15px;line-height:1;padding:4px 7px;min-height:0;border-radius:6px;font-weight:700}
-.adx .fold-tri:hover{background:#e5f6f3}
-.adx .row-tri{display:inline-block;width:15px;border:0;background:transparent;color:var(--teal);font-size:12px;font-weight:700;margin-right:2px;padding:0;cursor:pointer}
-.adx .row-tri:hover{color:#005c55}
+.adx .adx-drawer{width:min(905px,100vw);height:100dvh;max-height:100dvh;background:#f3f6fb;overflow:auto;box-shadow:0 18px 60px #12294326}
 .adx .adx-dhead{position:sticky;top:0;z-index:5;background:white;padding:16px 20px 11px;border-bottom:1px solid var(--line)}
 .adx .adx-dhead h2{font-size:19px}
 .adx .adx-dhead .tabs{margin-top:12px}
@@ -13924,9 +14005,6 @@ const ADX_CSS = `
   .adx .stores{grid-template-columns:1fr 1fr}
   .adx .tile strong{font-size:22px}
 }
-.adx details.vers{margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:white}
-.adx details.vers summary{cursor:pointer;color:var(--teal);font-weight:600}
-.adx details.vers[open] summary{margin-bottom:8px}
 @media(max-width:650px){
   .adx{padding:9px}
   .adx section,.adx .box{padding:11px}
@@ -13945,63 +14023,10 @@ const ADX_CSS = `
 }
 `;
 
-// ==== 每日表现 · 自然订单 / 营业额 / 订单利润（KK 2026-12-16 确认口径）====
-// 范围：当前店铺 + 站点 + 该 ASIN 映射到的 SKU / 品名；营业额含税原币 revenue_ttc；
-// 订单利润按订单明细同口径、原币显示；缺 FBA 配送费时用同 SKU 最近已知值估算并标注「估」。
-const ADX_ORD_FIELDS = "id,order_date,order_no,store,region,sku,product,qty,revenue_ttc,vat_amount,vat_withheld,commission_amt,service_fee,digital_fee,shipping_fee,shipping_tax,promo_amt,shipping_chargeback,refund_commission,commission_refund,digital_fee_refund,landed_cost,refund_amt,refund_qty,refund,refund_saleable,reimb_amt,fx_snapshot,pnl_exclude,platform";
-const adxNull = (v) => v === null || v === undefined || v === "";
-const adxValidOrder = (r) => String(r.refund || "") !== "是" && !r.pnl_exclude && /^\d/.test(String(r.order_no || ""));
-const adxOrdRate = (r) => {
-  const snap = Number(r.fx_snapshot || 0);
-  if (snap > 0) return snap;
-  return String(r.region || "").toUpperCase() === "GB" ? AMZ_GBP_CNY : AMZ_EUR_CNY;
-};
-const adxOrdCostQty = (r) => {
-  const qty = Number(r.qty || 1);
-  const isRef = String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
-  if (!isRef || r.refund_saleable !== true) return qty;
-  const rq = adxNull(r.refund_qty) ? qty : Number(r.refund_qty);
-  return Math.max(qty - rq, 0);
-};
-// 返回 { profit: 原币利润, est: 是否用了估算的 FBA 配送费, estFee } 或 null（缺必要字段）
-const adxOrderProfitOf = (r, fbaEst) => {
-  const ttc = adxNull(r.revenue_ttc) ? null : Number(r.revenue_ttc);
-  const comm = adxNull(r.commission_amt) ? null : Number(r.commission_amt);
-  if (ttc === null || comm === null || adxNull(r.landed_cost)) return null;
-  const reg = String(r.region || "").toUpperCase();
-  let vat = adxNull(r.vat_withheld) ? null : Math.abs(Number(r.vat_withheld));
-  if (vat === null) {
-    const vr = r.store === "飞鸟" ? AMZ_FEINIAO_VAT : (AMZ_VAT[reg] || AMZ_VAT_DEFAULT);
-    const back = Number((ttc / (1 + vr) * vr).toFixed(2));
-    const actual = adxNull(r.vat_amount) ? null : Number(r.vat_amount);
-    vat = (actual !== null && Math.abs(actual - back) <= 0.02) ? actual : back;
-  }
-  let feeRaw = adxNull(r.service_fee) ? null : Number(r.service_fee);
-  let fba = feeRaw, est = false;
-  if (fba === null || !(fba > 0)) {
-    if (fbaEst && Number(fbaEst.fee) > 0) { fba = Number(fbaEst.fee); est = true; }
-    else return null;
-  }
-  let digi;
-  if (!adxNull(r.digital_fee)) digi = Number(r.digital_fee);
-  else digi = reg === "FR" ? Number((comm * AMZ_DIGITAL_FEE_RATE).toFixed(2)) : null;
-  const z = (v) => (adxNull(v) ? 0 : Math.abs(Number(v)));
-  const net = ttc + z(r.shipping_fee) + z(r.shipping_tax) - Math.abs(vat) - Math.abs(comm) - Math.abs(fba) - z(digi)
-    - z(r.promo_amt) - z(r.shipping_chargeback) - z(r.refund_commission) + z(r.commission_refund) + z(r.digital_fee_refund);
-  const refund = adxNull(r.refund_amt) ? 0 : Math.abs(Number(r.refund_amt));
-  const reimb = adxNull(r.reimb_amt) ? 0 : Number(r.reimb_amt);
-  const rate = adxOrdRate(r);
-  const profit = Number(((net - refund + reimb) - Number(r.landed_cost) * adxOrdCostQty(r) / rate).toFixed(2));
-  return { profit, est, estFee: est ? fba : null, estDate: est ? fbaEst.date : null };
-};
-
 function AdAnalysisPage() {
   const [role, setRole] = useState(null);
   const [email, setEmail] = useState("");
   const [snapshot, setSnapshot] = useState(null);
-  const [snapMeta, setSnapMeta] = useState(null);
-  const [verRows, setVerRows] = useState(null);
-  const [verErr, setVerErr] = useState("");
   const [extraActions, setExtraActions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
@@ -14027,11 +14052,6 @@ function AdAnalysisPage() {
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
   const [legacyOpen, setLegacyOpen] = useState(false);
-  // 每日表现：ASIN→SKU/品名映射 + 订单表缓存（按 店铺|站点|起|止 缓存）
-  const [asinMap, setAsinMap] = useState(null);
-  const [prodMap, setProdMap] = useState(null);
-  const [ordCache, setOrdCache] = useState({});
-  const ordInFlight = useRef(new Set());
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
@@ -14044,7 +14064,7 @@ function AdAnalysisPage() {
     (async () => {
       setLoading(true); setLoadErr("");
       try {
-        const { data: sRow, error: e1 } = await supabase.from("ad_analysis_snapshot").select("data, version, updated_at, updated_by").eq("id", "current").maybeSingle();
+        const { data: sRow, error: e1 } = await supabase.from("ad_analysis_snapshot").select("data").eq("id", "current").maybeSingle();
         if (e1) throw e1;
         if (!sRow || !sRow.data) throw new Error("未找到广告分析快照数据（ad_analysis_snapshot）");
         const d = sRow.data;
@@ -14053,7 +14073,6 @@ function AdAnalysisPage() {
         if (e2) throw e2;
         if (!on) return;
         setSnapshot(d);
-        setSnapMeta({ version: sRow.version ?? null, updated_at: sRow.updated_at || null, updated_by: sRow.updated_by || null });
         setExtraActions((rows || []).map(r => ({
           id: r.id, shop: r.shop, product: r.product, name: r.name, day: r.day, state: r.state,
           title: r.title, detail: r.detail, review: r.review || null, group: r.group_name || null,
@@ -14087,115 +14106,6 @@ function AdAnalysisPage() {
     const base = [...extraActions, ...(snapshot?.actions || [])];
     return base.sort((a, b) => String(b.day || "").localeCompare(String(a.day || "")));
   }, [extraActions, snapshot]);
-
-  // 映射表：fba_stock_daily(asin→sku) + inventory(asin+店铺→品名)，只在进入页面时拉一次
-  useEffect(() => {
-    let on = true;
-    (async () => {
-      const fetchAll = async (table, cols) => {
-        const PAGE = 1000, all = [];
-        for (let off = 0; ; off += PAGE) {
-          const { data, error } = await supabase.from(table).select(cols)
-            .order("id", { ascending: true }).range(off, off + PAGE - 1);
-          if (error) throw error;
-          const part = data || []; all.push(...part);
-          if (part.length < PAGE) break;
-        }
-        return all;
-      };
-      try {
-        const [fba, inv] = await Promise.all([
-          fetchAll("fba_stock_daily", "id,asin,sku"),
-          fetchAll("inventory", "id,asin,store,product_name,platform"),
-        ]);
-        if (!on) return;
-        const am = new Map();
-        fba.forEach(r => {
-          const a = String(r.asin || "").toUpperCase(), s = String(r.sku || "").trim();
-          if (!a || !s) return;
-          if (!am.has(a)) am.set(a, new Set());
-          am.get(a).add(s);
-        });
-        const pm = new Map();
-        inv.forEach(r => {
-          if ((r.platform || "amazon") !== "amazon") return;
-          const a = String(r.asin || "").toUpperCase(), st = String(r.store || "").trim(), n = String(r.product_name || "").trim();
-          if (!a || !st || !n) return;
-          const k = a + "|" + st;
-          if (!pm.has(k)) pm.set(k, new Set());
-          pm.get(k).add(n);
-        });
-        setAsinMap(am); setProdMap(pm);
-      } catch (e) {
-        if (on) { setAsinMap(new Map()); setProdMap(new Map()); }
-      }
-    })();
-    return () => { on = false; };
-  }, []);
-
-  // 打开某商品详情时，按 店铺+站点+日期 拉该范围订单 + 同 SKU 最近已知 FBA 配送费（≤ 窗口结束日）
-  useEffect(() => {
-    if (!snapshot || !selId) return;
-    const x = (snapshot.products || []).find(p => p.id === selId);
-    if (!x) return;
-    const sh = (snapshot.shops || []).find(s => s.id === x.shop);
-    if (!sh || sh.platform !== "amazon" || !fromDate || !toDate) return;
-    const store = sh.name;
-    const key = [store, x.site, fromDate, toDate].join("|");
-    if (ordCache[key] || ordInFlight.current.has(key)) return;
-    ordInFlight.current.add(key);
-    setOrdCache(c => (c[key] ? c : { ...c, [key]: { state: "loading" } }));
-    (async () => {
-      try {
-        const PAGE = 1000, all = [];
-        for (let off = 0; ; off += PAGE) {
-          const { data, error } = await supabase.from("order_records").select(ADX_ORD_FIELDS)
-            .eq("platform", "amazon").eq("store", store).eq("region", x.site)
-            .gte("order_date", fromDate).lte("order_date", toDate)
-            .order("id", { ascending: true }).range(off, off + PAGE - 1);
-          if (error) throw error;
-          const part = data || []; all.push(...part);
-          if (part.length < PAGE) break;
-        }
-        const need = [...new Set(all
-          .filter(r => adxNull(r.service_fee) || !(Number(r.service_fee) > 0))
-          .map(r => r.sku).filter(Boolean))];
-        const fbaEst = {};
-        await Promise.all(need.map(async sku => {
-          const { data, error } = await supabase.from("order_records")
-            .select("sku,service_fee,order_date").eq("platform", "amazon").eq("store", store).eq("sku", sku)
-            .gt("service_fee", 0).lte("order_date", toDate)
-            .order("order_date", { ascending: false }).limit(1);
-          if (!error && data && data[0] && Number(data[0].service_fee) > 0) {
-            fbaEst[sku] = { fee: Number(data[0].service_fee), date: data[0].order_date };
-          }
-        }));
-        ordInFlight.current.delete(key);
-        setOrdCache(c => ({ ...c, [key]: { state: "ok", rows: all, fbaEst } }));
-      } catch (e) {
-        ordInFlight.current.delete(key);
-        setOrdCache(c => ({ ...c, [key]: { state: "err", err: String(e?.message || e) } }));
-      }
-    })();
-  }, [snapshot, selId, fromDate, toDate]);
-
-  // 数据说明弹层里的版本记录（最近 20 条，不取 data）
-  useEffect(() => {
-    if (!infoOpen || verRows !== null) return;
-    let on = true;
-    (async () => {
-      try {
-        const { data, error } = await supabase.from("ad_analysis_snapshot_versions")
-          .select("version, as_of, created_at, created_by, note, based_on")
-          .order("version", { ascending: false }).limit(20);
-        if (error) throw error;
-        if (on) { setVerRows(data || []); setVerErr(""); }
-      } catch (e) {
-        if (on) { setVerRows([]); setVerErr(String(e?.message || e)); }
-      }
-    })();
-    return () => { on = false; };
-  }, [infoOpen, verRows]);
 
   if (loading) return <div style={{ padding: 28, color: "#58708c", fontSize: 13 }}>加载广告分析数据…</div>;
   if (loadErr || !snapshot) return (
@@ -14246,7 +14156,6 @@ function AdAnalysisPage() {
     setMode(items.some(x => x.shop === s.id) ? "products" : "logs");
   };
   const showProduct = (id, t) => {
-    if (selId === id && t === undefined) { setSelId(null); return; }  // 再点当前展开项 → 收起 (KK 2026-12-16)
     const x = byId.get(id); if (!x) return;
     setSelId(id); setDetailTab(t == null ? (x.plan ? 0 : 1) : t); setTermQ("");
   };
@@ -14255,7 +14164,7 @@ function AdAnalysisPage() {
   const reviewOf = (x) => logsFor(x).find(a => a.product === x.id && a.review)?.review || x.plan?.review;
   const who = (x) => { const s = shopsMap.get(x.shop); return (s ? s.name + " · " : "") + (ADX_FLAG[x.site] || x.site); };
   const prodCell = (x) => (
-    <><button type="button" className="row-tri" title={selId === x.id ? "收起详情" : "展开下方详情"} aria-label={selId === x.id ? "收起详情" : "展开下方详情"} onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{selId === x.id ? "▼" : "▶"}</button><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
+    <><button type="button" className="link" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>{x.name}</button><small>{x.code}</small></>
   );
 
   const exportLogs = (logs) => {
@@ -14312,27 +14221,19 @@ function AdAnalysisPage() {
             <tr>{cols.map((t, j) => <th key={j} className={opts.nums?.includes(j) ? "num" : ""}>{t}</th>)}</tr>
           </thead>
           <tbody>
-            {rows.map((row, i) => {
-              const key = opts.keys ? opts.keys[i] : i;
-              const extra = opts.detailRow ? opts.detailRow(key) : null;
-              return (
-                <React.Fragment key={key}>
-                  <tr className={opts.keys ? "pick" : undefined}
-                    onClick={opts.keys && opts.onOpen ? () => opts.onOpen(key) : undefined}>
-                    {row.map((v, j) => (
-                      <td key={j} className={opts.nums?.includes(j) ? "num" : opts.wrap?.includes(j) ? "wrap" : ""}>{v}</td>
-                    ))}
-                  </tr>
-                  {extra ? <tr className="adx-inline-detail"><td colSpan={cols.length}>{extra}</td></tr> : null}
-                </React.Fragment>
-              );
-            })}
+            {rows.map((row, i) => (
+              <tr key={opts.keys ? opts.keys[i] : i} className={opts.keys ? "pick" : undefined}
+                onClick={opts.keys && opts.onOpen ? () => opts.onOpen(opts.keys[i]) : undefined}>
+                {row.map((v, j) => (
+                  <td key={j} className={opts.nums?.includes(j) ? "num" : opts.wrap?.includes(j) ? "wrap" : ""}>{v}</td>
+                ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
     );
   };
-  const detailRow = (key) => (sel && key === sel.id ? buildDetail(sel) : null);
   const tile = (label, val, note, key) => (
     <div className="tile" key={key}>
       <div className="label"><i className="dot" />{label}</div>
@@ -14447,49 +14348,6 @@ function AdAnalysisPage() {
     const end = new Date(toDate);
     for (let d = new Date(fromDate); d <= end; d.setUTCDate(d.getUTCDate() + 1)) dates.push(d.toISOString().slice(0, 10));
     const series = dates.map(day => [day, today.get(day)]);
-    // 自然订单 / 营业额 / 订单利润：当前店铺 + 站点 + 该 ASIN 映射到的 SKU / 品名（KK 2026-12-16）
-    const store = shopsMap.get(x.shop)?.name || "";
-    const ocKey = [store, x.site, fromDate, toDate].join("|");
-    const oc = ordCache[ocKey];
-    const codeUp = String(x.code || "").toUpperCase();
-    const skus = (asinMap && asinMap.get(codeUp)) || new Set();
-    const names = (prodMap && prodMap.get(codeUp + "|" + store)) || new Set();
-    const hitOrd = (r) => skus.has(String(r.sku || "").trim()) || names.has(String(r.product || "").trim());
-    const ordDay = new Map();
-    if (oc?.state === "ok") {
-      (oc.rows || []).forEach(r => {
-        if (!adxValidOrder(r) || !hitOrd(r)) return;
-        const day = r.order_date;
-        if (!ordDay.has(day)) ordDay.set(day, { nos: new Set(), rev: 0, revMiss: false, prof: 0, profMiss: false, est: false, estNote: "" });
-        const o = ordDay.get(day);
-        o.nos.add(r.order_no);
-        if (adxNull(r.revenue_ttc)) o.revMiss = true; else o.rev += Number(r.revenue_ttc);
-        const p = adxOrderProfitOf(r, r.sku ? oc.fbaEst?.[r.sku] : null);
-        if (!p) o.profMiss = true;
-        else {
-          o.prof += p.profit;
-          if (p.est) { o.est = true; o.estNote = String(r.sku || "") + " 取 " + adxMoney(p.estFee, x.currency) + "（" + adxTime(p.estDate) + "）"; }
-        }
-      });
-    }
-    const ordCells = (day, v) => {
-      if (!asinMap || !prodMap || !oc || oc.state === "loading") return ["…", "…", "…"];
-      if (oc.state !== "ok") return ["—", "—", "—"];
-      const o = ordDay.get(day);
-      const adO = Number(v?.orders || 0);
-      const nat = Math.max(0, (o ? o.nos.size : 0) - adO);
-      const rev = !o ? 0 : (o.revMiss ? null : Number(o.rev.toFixed(2)));
-      const prof = !o ? 0 : (o.profMiss ? null : Number(o.prof.toFixed(2)));
-      const revCell = rev === null
-        ? <span title="当日有订单缺含税营业额，暂不汇总">—</span>
-        : adxMoney(rev, x.currency);
-      const profCell = prof === null
-        ? <span title={o?.profMiss ? "有订单缺 FBA 配送费且无同 SKU 已知值，或缺售价/佣金/到仓成本" : ""}>—</span>
-        : o?.est
-          ? <span title={"FBA 配送费按同 SKU 最近已知值估算：" + o.estNote}>{adxMoney(prof, x.currency)}<sup style={{ color: "var(--red)", fontWeight: 700 }}> 估</sup></span>
-          : adxMoney(prof, x.currency);
-      return [nat, revCell, profCell];
-    };
     const maxSpend = Math.max(...rows.map(r => (today.get(r.day)?.cost || 0)), 1);
     const maxOrders = Math.max(...series.map(([, v]) => v?.orders || 0), 1);
     const step = 740 / Math.max(series.length, 1);
@@ -14524,14 +14382,10 @@ function AdAnalysisPage() {
         </svg>
         <div style={{ marginTop: 12 }}>
           {dataTable(
-            ["日期", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS", "自然订单", "营业额", "订单利润"],
-            series.map(([day, v]) => [adxTime(day), adxNum(v?.impressions), adxNum(v?.clicks), adxPct(v?.ctr), adxMoney(v?.cpc, x.currency), adxMoney(v?.cost, x.currency), adxNum(v?.orders), adxMoney(v?.sales, x.currency), adxPct(v?.acos), ...ordCells(day, v)]),
-            { nums: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+            ["日期", "展示", "点击", "点击率", "点击费", "花费", "广告单", "销售额", "ACOS"],
+            series.map(([day, v]) => [adxTime(day), adxNum(v?.impressions), adxNum(v?.clicks), adxPct(v?.ctr), adxMoney(v?.cpc, x.currency), adxMoney(v?.cost, x.currency), adxNum(v?.orders), adxMoney(v?.sales, x.currency), adxPct(v?.acos)]),
+            { nums: [1, 2, 3, 4, 5, 6, 7, 8] }
           )}
-          <div className="foot muted" style={{ marginTop: 6 }}>
-            自然订单 = 当日该商品订单表有效订单号去重 − 广告单（最小 0）；营业额 = 含税原币；订单利润按订单明细同口径、原币显示；FBA 配送费缺失时按同 SKU 最近已知值估算并标「估」，无可用值或缺成本显示 —。
-            {oc?.state === "err" && <span style={{ color: "var(--red)" }}>　订单表读取失败：{oc.err}</span>}
-          </div>
         </div>
       </section>
     );
@@ -14587,7 +14441,7 @@ function AdAnalysisPage() {
             <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>查看 ›</button>,
           ];
         }),
-        { keys: rows.map(x => x.id), onOpen: id => showProduct(id), detailRow, nums: [2, 3, 4, 5, 6, 7, 8, 9, 10] }
+        { keys: rows.map(x => x.id), onOpen: id => showProduct(id), nums: [2, 3, 4, 5, 6, 7, 8, 9, 10] }
       );
     } else {
       const periods = adxRange(snapshot.windows.prev) + " → " + adxRange(snapshot.windows.now);
@@ -14612,7 +14466,7 @@ function AdAnalysisPage() {
                 <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
               ];
             }),
-            { keys: rows.map(x => x.id), onOpen: id => showProduct(id), detailRow, nums: [6, 7], empty: "这组筛选条件下没有对应商品。" }
+            { keys: rows.map(x => x.id), onOpen: id => showProduct(id), nums: [6, 7], empty: "这组筛选条件下没有对应商品。" }
           )}
         </>
       );
@@ -14647,7 +14501,7 @@ function AdAnalysisPage() {
               adxNum(x.stock?.goal), adxTime(reviewOf(x)), x.plan?.check || "",
               <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
             ]),
-            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), detailRow, wrap: [6] }
+            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), wrap: [6] }
           )}
         </section>
       );
@@ -14666,7 +14520,7 @@ function AdAnalysisPage() {
                 <button type="button" onClick={e => { e.stopPropagation(); showProduct(x.id); }}>详情 ›</button>,
               ];
             }),
-            { keys: plist.map(x => x.id), onOpen: id => showProduct(id), detailRow }
+            { keys: plist.map(x => x.id), onOpen: id => showProduct(id) }
           )}
         </section>
         <section>
@@ -14739,10 +14593,11 @@ function AdAnalysisPage() {
     </section>
   ) : null;
 
-  const buildDetail = (x) => {
-    const p = shopsMap.get(x.shop)?.platform;
-    const rs = curFacts(x);
-    const others = items.filter(y => y.code === x.code && y.shop === x.shop);
+  let drawer = null;
+  if (sel) {
+    const p = shopsMap.get(sel.shop)?.platform;
+    const rs = curFacts(sel);
+    const others = items.filter(y => y.code === sel.code && y.shop === sel.shop);
     const tabs = p === "amazon" ? ["复查依据", "每日表现", "广告活动", "搜索词", "调整记录"]
       : p === "cd" ? ["清货复查", "调整记录"] : ["归因复核", "广告活动", "调整记录"];
     const tab = Math.min(detailTab, tabs.length - 1);
@@ -14752,51 +14607,52 @@ function AdAnalysisPage() {
         <section>
           <div className="flex heading"><h2>调整与复查记录</h2></div>
           <small>历史档案可能包含同一产品组的记录。以最新确认的实际操作为准。</small>
-          {renderRecords(logsFor(x))}
+          {renderRecords(logsFor(sel))}
         </section>
       );
     } else if (p === "cd") {
-      body = <>{renderStock(x)}{renderPlan(x)}</>;
+      body = <>{renderStock(sel)}{renderPlan(sel)}</>;
     } else if (tab === 0) {
-      body = <>{p === "amazon" ? renderBusiness(x) : null}{renderPlan(x)}{renderGridMetrics(adxTotal(rs), x.currency)}</>;
+      body = <>{p === "amazon" ? renderBusiness(sel) : null}{renderPlan(sel)}{renderGridMetrics(adxTotal(rs), sel.currency)}</>;
     } else {
-      body = <>{renderGridMetrics(adxTotal(rs), x.currency)}{p === "amazon" && tab === 1 ? renderTrend(x, rs) : renderBreakdown(x, rs, tab === 3)}</>;
+      body = <>{renderGridMetrics(adxTotal(rs), sel.currency)}{p === "amazon" && tab === 1 ? renderTrend(sel, rs) : renderBreakdown(sel, rs, tab === 3)}</>;
     }
-    return (
-      <aside className="adx-drawer">
-        <div className="adx-dhead">
-          <div className="flex">
-            <button type="button" className="fold-tri" onClick={() => setSelId(null)} title="收起详情" aria-label="收起详情">▲</button>
-            <div>
-              <h2>{x.name}</h2>
-              <small>{shopsMap.get(x.shop)?.name} · {x.code}　{adxTime(fromDate)} – {adxTime(toDate)}</small>
+    drawer = (
+      <div className="adx-ov right" onClick={() => setSelId(null)}>
+        <div className="adx-drawer" onClick={e => e.stopPropagation()}>
+          <div className="adx-dhead">
+            <div className="flex">
+              <div>
+                <h2>{sel.name}</h2>
+                <small>{shopsMap.get(sel.shop)?.name} · {sel.code}　{adxTime(fromDate)} – {adxTime(toDate)}</small>
+              </div>
+              {canWrite && <button type="button" className="primary push" onClick={openEditor}>＋ 记一次调整</button>}
+              <button type="button" className={"close" + (canWrite ? "" : " push")} onClick={() => setSelId(null)} aria-label="关闭详情">×</button>
             </div>
-            {canWrite && <button type="button" className="primary push" onClick={openEditor}>＋ 记一次调整</button>}
-            <button type="button" className={"close" + (canWrite ? "" : " push")} onClick={() => setSelId(null)} aria-label="关闭详情">×</button>
+            <div className="tabs">
+              {others.map(y => (
+                <button type="button" key={y.id} className={y.id === sel.id ? "active" : ""}
+                  onClick={() => showProduct(y.id, tab === 0 && !y.plan ? 1 : tab)}>{ADX_FLAG[y.site] || y.site}</button>
+              ))}
+            </div>
+            <div className="tabs">
+              {tabs.map((n, i) => (
+                <button type="button" key={n} className={i === tab ? "active" : ""} onClick={() => { setDetailTab(i); setTermQ(""); }}>{n}</button>
+              ))}
+            </div>
           </div>
-          <div className="tabs">
-            {others.map(y => (
-              <button type="button" key={y.id} className={y.id === x.id ? "active" : ""}
-                onClick={() => showProduct(y.id, tab === 0 && !y.plan ? 1 : tab)}>{ADX_FLAG[y.site] || y.site}</button>
-            ))}
-          </div>
-          <div className="tabs">
-            {tabs.map((n, i) => (
-              <button type="button" key={n} className={i === tab ? "active" : ""} onClick={() => { setDetailTab(i); setTermQ(""); }}>{n}</button>
-            ))}
-          </div>
+          <div className="adx-dbody">{body}</div>
         </div>
-        <div className="adx-dbody">{body}</div>
-      </aside>
+      </div>
     );
-  };
+  }
 
   const helpModal = infoOpen ? (
     <div className="adx-ov center" onClick={() => setInfoOpen(false)}>
       <div className="adx-modal" onClick={e => e.stopPropagation()}>
         <div className="panel">
           <div className="flex"><h2>数据说明</h2><button type="button" className="close push" onClick={() => setInfoOpen(false)} aria-label="关闭">×</button></div>
-          <p>当前使用线上数据{snapMeta?.version ? "（版本 v" + snapMeta.version + "）" : ""}。数据截至 {snapshot.asOf}，更新于 {adxStamp(snapMeta?.updated_at)}，操作人 {snapMeta?.updated_by || "system"}。</p>
+          <p>当前使用线上数据。数据截至 {snapshot.asOf}。</p>
           <h3>亚马逊</h3>
           <p>广告筛选覆盖 {adxRange(snapshot.windows.amazon)}，同步更新指标、每日表现、活动及可见搜索词。上方指标含全部匹配站点；业务清单仅展示有复查安排的主投站点。</p>
           <p>业务比较 {adxRange(snapshot.windows.prev)} 和 {adxRange(snapshot.windows.now)}。业务报告未明确站点时按商品原复核范围显示，不当作该广告站点的独立转化。E11 业务跨店按日取较大会话数、订单商品数求和。会话来自业务报告，页面浏览量不替代会话。</p>
@@ -14806,28 +14662,6 @@ function AdAnalysisPage() {
           <p>CD 为库存及调价记录，未取得同期广告明细。Mano 为历史广告系列汇总，无法按日拆分。其他平台独立显示。</p>
           <h3>记录</h3>
           <p>复查日期按原计划保留。操作记录区分待执行、已执行和已复查。本页面不调整广告账户。</p>
-          <h3>版本记录</h3>
-          <details className="vers">
-            <summary>查看最近 20 条版本记录</summary>
-            {verErr ? <p>版本记录读取失败：{verErr}</p> : verRows === null ? <p>加载中…</p> : verRows.length === 0 ? <p>暂无版本记录</p> : (
-              <div className="scroll">
-                <table>
-                  <thead><tr><th>版本</th><th>数据截至</th><th>写入时间</th><th>操作人</th><th>说明</th></tr></thead>
-                  <tbody>
-                    {verRows.map(v => (
-                      <tr key={v.version}>
-                        <td>v{v.version}</td>
-                        <td>{v.as_of || "—"}</td>
-                        <td title={v.created_at || ""}>{adxStamp(v.created_at)}</td>
-                        <td>{v.created_by || "—"}</td>
-                        <td>{v.note || ""}{v.based_on != null ? "（回滚自 v" + v.based_on + "）" : ""}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </details>
         </div>
       </div>
     </div>
@@ -14871,7 +14705,7 @@ function AdAnalysisPage() {
                   onClick={() => { setMode(k); setLogState(""); setLogQ(""); }}>{l}</button>
               ))}
             </nav>
-            <span className="tag" title={snapMeta?.updated_at ? "最后写入：" + snapMeta.updated_at : ""}>线上数据 · {snapshot.asOf} · 更新于 {adxStamp(snapMeta?.updated_at)} · {snapMeta?.updated_by || "system"}</span>
+            <span className="tag">线上数据 · {snapshot.asOf}</span>
             <button type="button" onClick={() => setInfoOpen(true)}>数据说明</button>
           </div>
           <div className="tools" style={{ display: mode === "shops" ? "none" : "flex" }}>
@@ -14914,6 +14748,7 @@ function AdAnalysisPage() {
             </>
           )}
         </div>
+        {drawer}
         {helpModal}
         {editorModal}
         {toast && <div className="adx-toast">{toast}</div>}
