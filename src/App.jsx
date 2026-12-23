@@ -583,6 +583,8 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+const KeywordTrendsPage = React.lazy(() => import("./KeywordTrendsPage"));
+
 export default function App() {
   const [session, setSession] = useState(undefined); // undefined=loading, null=not logged in
   const [tab, setTab] = useState("overview");
@@ -594,7 +596,7 @@ export default function App() {
   // 当前用户角色 (财务 Tab 仅 admin 可见)
   const [curRole, setCurRole] = useState(null);
   // 财务专员只有一个板块: 发货记录 → 办公室费用明细 (产品侧 Tab 全部隐藏) — KK 2026-09-18
-  const FINANCE_TAB_KEYS = ["shipments", "inventory", "afterstock", "orderrecords", "purchase", "opsfee", "storeother", "ordersummary", "storemonthly", "finance", "officeexpense"];
+  const FINANCE_TAB_KEYS = ["keywordtrends", "shipments", "inventory", "afterstock", "orderrecords", "purchase", "opsfee", "storeother", "ordersummary", "storemonthly", "finance", "officeexpense"];
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       if (data && data.user) setCurRole(getUserRole(data.user.email || ""));
@@ -603,8 +605,8 @@ export default function App() {
   // 角色取回后, 若当前 Tab 不在该角色可见范围内 → 落到第一个可见 Tab
   useEffect(() => {
     if (curRole === "finance" && !FINANCE_TAB_KEYS.includes(tab)) setTab("shipments");
-    // 仓储管理只有采购入库 + 发货记录 — 2026-11-23
-    if (curRole === "warehouse" && !["purchase", "shipments"].includes(tab)) setTab("shipments");
+    // 仓储管理可查看采购入库、发货记录和关键词趋势 — 2026-11-23
+    if (curRole === "warehouse" && !["purchase", "shipments", "keywordtrends"].includes(tab)) setTab("shipments");
   }, [curRole, tab]);
 
   useEffect(() => {
@@ -684,11 +686,13 @@ export default function App() {
       <div style={{ display: "flex", gap: 4, rowGap: 4, flexWrap: "wrap", padding: "12px 18px 0" }}>
         {[
           // 仓储管理: 只看采购入库 + 发货记录 — 2026-11-23 KK 定
-          ...(curRole === "warehouse" ? [["purchase", "采购管理"], ["shipments", "发货记录"]] : [
+          ...(curRole === "warehouse" ? [["purchase", "采购管理"], ["shipments", "发货记录"], ["keywordtrends", "关键词趋势"]] : [
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
           ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
           // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["track", "日级跟进"], ["asinlife", "ASIN"], ["adanalysis", "广告分析"]]),
+          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
+          ["keywordtrends", "关键词趋势"],
+          ...(curRole === "finance" ? [] : [["adanalysis", "广告分析"]]),
           ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
           // 库存对账: 库存减少 vs 订单出单，运营/财务/供应链可见 — KK 2026-11-26 定
           ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
@@ -734,6 +738,11 @@ export default function App() {
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
         {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
+        {tab === "keywordtrends" && (
+          <React.Suspense fallback={<div>正在加载关键词趋势…</div>}>
+            <KeywordTrendsPage userId={session.user.id} />
+          </React.Suspense>
+        )}
         {tab === "adanalysis" && <AdAnalysisPage />}
         {tab === "score" && <PromoConfigTable page="score" />}
         {tab === "ordersummary" && <OrderSummary />}
