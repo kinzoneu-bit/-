@@ -1,3 +1,4 @@
+import { FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { supabase } from "./lib/supabase";
 
@@ -3963,10 +3964,11 @@ function InventoryStats() {
   };
   // 表格内直改单元格: 到仓价 / 标准FBC费 (回车/失焦保存, Esc 取消) — KK 2026-11-25
   const saveCostCell = async (id, field, raw) => {
-    const label = field === "fbc_fee_std" ? "标准 FBC 费用" : "到仓价";
+    const label = field === "fbc_fee_std" ? (isManom ? "预估配送费" : "标准 FBC 费用") : "到仓价";
     const s = String(raw ?? "").trim();
     if (s !== "" && !isFinite(Number(s))) { alert(label + "格式不对, 请填数字"); return; }
     const num = s === "" ? null : Number(s);
+    if (isManom && field === "fbc_fee_std" && num < 0) return alert("配送费不能为负");
     const old = rows.find(r => r.id === id);
     const oldNum = old && old[field] != null ? Number(old[field]) : null;
     if (oldNum === num) return;                       // 没改动就不写库
@@ -3975,7 +3977,7 @@ function InventoryStats() {
     if (error) { alert("保存失败: " + error.message); return; }
     if (!data || !data.length) { alert("保存失败: 数据库未返回该行(权限不足或记录不存在)"); return; }
     setRows(rs => rs.map(r => (r.id === id ? { ...r, [field]: num } : r)));
-    if (field === "fbc_fee_std") setFbcTip("已保存 · 订单记录里的预估 FBC 会在下次同步时按新标准重算");
+    if (field === "fbc_fee_std") setFbcTip(isManom ? "已保存 · 重新打开订单页按新标准预估配送费" : "已保存 · 订单记录里的预估 FBC 会在下次同步时按新标准重算");
   };
   // 打开标准费维护窗：先查该平台各 SKU 的已售件数（order_records.plat_sku），有订单的排前面并高亮
   const openFbcBatch = async () => {
@@ -4069,7 +4071,7 @@ function InventoryStats() {
     { k: "age_days",       l: "库龄(天)", calc: r => ageDays(r) },
     { k: "landed_cost",    l: "到仓价", fmt: "money" },
     // 仅 Cdiscount：标准 FBC 配送费(EUR/件)，运营手填 → 订单按 SKU 自动带入 (KK 2026-11-25)
-    ...(isCD ? [{ k: "fbc_fee_std", l: "FBC标准费", fmt: "eur" }] : []),
+    ...(isCD || isManom ? [{ k: "fbc_fee_std", l: isManom ? "预估配送€/单" : "FBC标准费", fmt: "eur" }] : []),
     { k: "purchase_date",  l: "采购时间" },
     { k: "ship_date_disp", l: "发货时间", disp: r => r.ship_date },
     // 准备周期 = 采购单发起日 → 发货日（中间付款/入库/查货全算在里面，不分段）— KK 2026-11-30 定
@@ -4325,7 +4327,7 @@ function InventoryStats() {
                       const canClick = clickEdit || clickCost;
                       const tip = clickEdit ? "点击修改款式 / SKU"
                         : isCost && clickCost ? "到仓价 = 成本价(人民币)，点格子直接改 (回车保存 / Esc 取消)"
-                        : isFbc && clickCost ? "标准 FBC 配送费(欧元/件) — 订单按 SKU 自动带入，点格子直接改 (回车保存 / Esc 取消)"
+                        : isFbc && clickCost ? isManom ? "每单预估配送费（欧元），同一订单多个SKU取最高标准后按件数分摊" : "标准 FBC 配送费(欧元/件) — 订单按 SKU 自动带入，点格子直接改 (回车保存 / Esc 取消)"
                         : undefined;
                       return (
                         <div key={r.id + c.k}
@@ -5373,10 +5375,16 @@ function OrderSummary() {
       return all;
     };
     (async () => {
-      const [orRows, ivRows] = await Promise.all([
-        fetchAll("order_records", "order_date,order_no,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht"),
-        fetchAll("inventory", "sku,product_name,platform"),
+      const [orRows, ivRows, fxRows] = await Promise.all([
+        fetchAll("order_records", "order_date,order_no,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht,commission_amt,promo_amt,eco_tax,landed_cost,refund_shipped,refund_saleable,refund_reason,ext_ref"),
+        fetchAll("inventory", "sku,product_name,platform,fbc_fee_std"),
+        supabase.from("fx_rates").select("month,rate"),
       ]);
+      const rates = new Map((fxRows.data || []).map(r=>[String(r.month).slice(0,7), Number(r.rate)]));
+      const fees = estimateOrders(orRows,priceMap(ivRows));
+      for (const r of orRows) if (r.platform === "manomano") {
+        r.gross_profit = orderProfit(r,rates.get(String(r.order_date).slice(0,7)) || 7.2,fees.get(r)||0);
+      }
       if (!alive) return;
       const m = {};
       ivRows.forEach(r => { if (r.sku && r.product_name) m[r.sku] = r.product_name; });
@@ -5694,29 +5702,23 @@ function OrderRecords() {
   const monthOpts = Array.from(new Set(rows.map(r => String(r.order_date || "").slice(0, 7)).filter(Boolean))).sort().reverse();
   const nOrders = new Set(view.map(r => r.order_no || r.ext_ref)).size;
   const nSkus = new Set(view.map(r => r.plat_sku || r.sku).filter(Boolean)).size;
-  // ---- ManoMano 收费口径（与 CD 完全独立）— KK 2026-12-03 ----
-  // Mano 接口不返回佣金/配送费（试过 20+ 端点全 404），只有「税后收入」。
-  // 自发货单：无处理费、无 FBC、无环保金 → 平台只抽佣金。
-  // 佣金按合同费率 15% 暂估（基数 = 去税收入 HT，VAT 不抽成）；拿到月结账单后覆盖为真值。
-  // 兜底费率：仅在「还没有账单真值」的新单上临时用。ManoMano 真实佣金 = HT 的 20%（卖家券扣减基数后），
-  // 真值由后台账单导出经 scripts/mm_fee_sync.py 写入 commission_amt（KK 2026-12-11 纠正 15%→20%）
-  const MANO_COMM_RATE = 0.20;
+  const [manoRates,setManoRates] = useState(new Map());
+  useEffect(()=>{
+    let active=true;
+    supabase.from("inventory").select("sku,platform,fbc_fee_std").eq("platform","manomano")
+      .order("id").then(({data,error})=>{
+        if (!active) return;
+        if(error) setErr("Mano 配送标准读取失败，暂用默认估价：" + error.message);
+        else setManoRates(priceMap(data || []));
+      });
+    return ()=>{active=false};
+  },[]);
+  const estimates = useMemo(()=>estimateOrders(rows,manoRates),[rows,manoRates]);
+  const delivery = r => estimates.get(r) || 0;
   const isMano = (r) => (r.platform || "") === "manomano";
   const nullNum = (v) => v === null || v === undefined || v === "";
   const rowRate = (r) => fxMap[String(r.order_date || "").slice(0, 7)] || 7.2;
-  const manoComm = (r) => nullNum(r.commission_amt)
-    ? Number((Number(r.revenue_ht || 0) * MANO_COMM_RATE).toFixed(2))
-    : Number(r.commission_amt);
-  // Mano 净到手 = 去税收入 − 卖家券 − 佣金 − 环保金（平台扣费链全扣完才是真「到手」）
-  //   库里 net_revenue 若已按此口径写过就直接用；缺值一律现场算，不允许只扣佣金漏掉券/环保金
-  const netEurOf = (r) => {
-    if (!isMano(r)) return Number(r.net_revenue || 0);
-    if (!nullNum(r.net_revenue) && !nullNum(r.commission_amt)) return Number(r.net_revenue);
-    const ht = Number(r.revenue_ht || 0);
-    const disc = Number(r.promo_amt || 0);      // 卖家券(不含税)
-    const eco = Number(r.eco_tax || 0);         // 环保金(不含税)
-    return Number((ht - disc - manoComm(r) - eco).toFixed(2));
-  };
+  const netEurOf = r => isMano(r) ? Number((beforeDelivery(r)-delivery(r)).toFixed(2)) : Number(r.net_revenue || 0);
   const convOf = (r) => isMano(r)
     ? Number((netEurOf(r) * rowRate(r)).toFixed(2))
     : Number(r.converted || 0);
@@ -5725,10 +5727,7 @@ function OrderRecords() {
   //   「佣金 15%、没扣券/环保金」时代的旧值，读了会把早就该改的数再显示一遍 (KK 2026-12-11)
   const gpOf = (r) => {
     if (isAmz(r)) return amzGpOf(r);   // 亚马逊走新口径，取不到留空
-    if (isMano(r)) {
-      if (nullNum(r.landed_cost)) return null;   // 没到仓价就留空，别编 0
-      return Number((convOf(r) - Number(r.landed_cost) * Number(r.qty || 1)).toFixed(2));
-    }
+    if (isMano(r)) return orderProfit(r,rowRate(r),delivery(r));
     if (!nullNum(r.gross_profit)) return Number(r.gross_profit);
     return null;
   };
@@ -5879,7 +5878,7 @@ function OrderRecords() {
     { k: "revenue_ht", l: "去税收入", w: 78, t: "eur", tip: "去税收入 = 含税售价 ÷ (1+VAT率)，即客户付的钱里属于你的净销售额（券还没扣）" },
     // 运费收入项：客户支付的运费+运费税（API ItemCharge.ShippingCharge/ShippingTax / Mano products[].shipping_price）
     ...(view.some(isAmz) ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — 取 ItemCharge.ShippingCharge；未回写前显示 —" }] : []),
-    ...(isManoView ? [{ k: "shipping_fee", l: "运费", w: 60, t: "eur", tip: "客户支付运费 — Mano API products[].sum_shipping_price，通常包邮为 0" }] : []),
+    ...(isManoView ? [{ k: "shipping_fee", l: "买家运费", w: 80, t: "eur", tip: "客户支付运费 — Mano API products[].sum_shipping_price，通常包邮为 0" }] : []),
     // Mano 的卖家券：API seller_discount(含税)，先冲减成交额、再作为佣金计费基数的扣减项
     ...(isManoView ? [{ k: "promo_amt", l: "卖家券", w: 66, t: "eur", tip: "卖家自己出的券 — Mano API seller_discount ÷ 1.2（不含税）；先冲减成交额，佣金按券后金额计" }] : []),
     ...(view.some(isAmz) ? [{ k: "shipping_tax", l: "运费税", w: 62, t: "eur", tip: "运费对应税费 — 取 ItemCharge.ShippingTax；未回写前显示 —" }] : []),
@@ -5942,6 +5941,7 @@ function OrderRecords() {
     { k: "qty", l: "数量", w: 46 },
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     // VAT → 运费返点 这一整段财务明细收成一组，默认隐藏，展开后接在「售价」之后 (KK 2026-12-11)
+    ...(isManoView ? [{k:"mano_est",l:"预估配送费",w:96,t:"eur",tip:"库存SKU标准€/单，同单取最高档按数量分摊。未填时暂估€4.85。月度只扣实付。"}] : []),
     ...(showFeeDetail ? OC_FEE_DETAIL : []),
     // FBC 配送费仅 Cdiscount 有：平台替我们发货收的出库配送费，与买家运费是两回事 — KK 2026-12-12 改名
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
@@ -5953,7 +5953,7 @@ function OrderRecords() {
       ? [{ k: "commission_return", l: "佣金返还", w: 76, t: "eur", tip: "退款时平台退还的佣金（账务流水 creditOnCommission 真值）。未结算的退款单显示「待定」，不估算" },
          { k: "commission_lost", l: "未退佣金", w: 76, t: "eur", tip: "未退佣金 = 佣金 − 返还，这是退货真正的损失项之一" }]
       : []),
-    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "ManoMano = 去税收入 − 卖家券 − 佣金 − 环保金（平台扣费链算到底）；亚马逊=售价−VAT−佣金−处理费−数字服务费；CD = 去税收入 − 佣金 − 环保金 − FBC配送费（与平台实际打款逐单对齐，处理费净额为 0 不参与）" },
+    { k: "net_revenue", l: "到手", w: 78, t: "eur", tip: "ManoMano = 去税收入 − 卖家券 − 佣金 − 环保金 − 预估配送费；亚马逊=售价−VAT−佣金−处理费−数字服务费；CD = 去税收入 − 佣金 − 环保金 − FBC配送费（与平台实际打款逐单对齐，处理费净额为 0 不参与）" },
     { k: "converted", l: "到手¥", w: 84, t: "money", tip: "到手 × 该行汇率快照（不是含税售价 × 7.2）" },
     ...(view.some(isAmz) ? [{ k: "fx_snapshot", l: "汇率", w: 54, t: "num", tip: "本行汇率快照 — GBP 站走 GBP→CNY，不套欧元汇率；汇率变动不重算历史行" }] : []),
     { k: "landed_cost", l: "到仓价¥", w: 80, t: "money" },
@@ -5968,7 +5968,7 @@ function OrderRecords() {
   const OC_W = OC.reduce((a, c) => a + (typeof c.w === "number" ? c.w : 0), 0);
   const OC_GRID = OC.map(c => (typeof c.w === "number" ? `${c.w}px` : c.w)).join(" ");
   // 合计行要参与求和的列（单价 price 是单价，不求和）
-  const OC_SUM = ["qty", "revenue_ttc", "vat_amount", "revenue_ht", "value_bucket", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "eco_tax", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
+  const OC_SUM = ["mano_est", "qty", "revenue_ttc", "vat_amount", "revenue_ht", "value_bucket", "shipping_fee", "shipping_tax", "commission_amt", "service_fee", "digital_fee", "promo_amt", "eco_tax", "shipping_chargeback", "refund_commission", "commission_refund", "digital_fee_refund", "fbc_fee", "return_fee", "net_revenue", "converted", "landed_cost", "gross_profit"];
   const money = (v) => {
     if (v === null || v === undefined || v === "") return "—";
     const n = Number(v);
@@ -6096,6 +6096,7 @@ function OrderRecords() {
       return eur(r.fbc_fee);
     }
     // ManoMano：佣金/到手/毛利优先用库里的账单真值，缺真值才按 20% 兜底 — KK 2026-12-11
+    if (c.k === "mano_est") return isMano(r) ? eur(delivery(r)) : "—";
     if (isMano(r) && c.k === "commission_amt") return eur(manoComm(r));
     if (isMano(r) && c.k === "net_revenue") return eur(netEurOf(r));
     if (isMano(r) && c.k === "converted") return money(convOf(r));
@@ -6365,6 +6366,7 @@ function OrderRecords() {
                   const v = c.k === "gross_profit" ? gpSum
                     : c.k === "converted" ? convSum
                     : c.k === "net_revenue" ? netEurSum
+                    : c.k === "mano_est" ? view.reduce((sum,r)=>sum+delivery(r),0)
                     : sumOK(c.k);
                   // 合计毛利为负同样标红 —— 但合计是「总体」不是单个产品，不加淡红底，只换字色
                   const negSumGp = c.k === "gross_profit" && Number(v) < 0;
@@ -10712,7 +10714,7 @@ function OpsFee() {
   // 来源：回款单 API(servicesAmount / securityDepositAmount) + CD 结算单(Facture)实际扣费科目
   const CATS = plat === "amazon" ? OPS_CATS
     : plat === "cdiscount" ? OPS_CATS_CD
-      : ["平台服务费", "广告", "仓储", "长期仓储", "服务订阅", "店铺月租", "入库费用", "弃置费用", "生产者延伸费", "优惠券"];
+      : [FREIGHT, "平台服务费", "广告", "仓储", "长期仓储", "服务订阅", "店铺月租", "入库费用", "弃置费用", "生产者延伸费", "优惠券"];
   // 类目列宽只对 CD 加宽（法语科目名较长）；亚马逊 / ManoMano 保持原 250px，不动它们
   const CATW = plat === "cdiscount" ? 300 : 250;
   const CAT_MINW = plat === "cdiscount" ? 1470 : 1420;
@@ -10953,18 +10955,19 @@ function OpsFee() {
                 </div>
                 {SITES.map(site => {
                   const v = getVal(site, cat);
+                  const hasFreight = plat === "manomano" && cat === FREIGHT && rows.some(r=>r.site===site && r.category===cat && (!filterStore || r.store===filterStore) && r.amount!=null);
                   const k = `${site}|${cat}`;
                   if (!canEditCell) {                       // 汇总视图 / 无权限 → 纯文本
                     return (
                       <div key={site} style={{ padding: "8px 10px", textAlign: "right", fontWeight: v ? 600 : 400, color: v ? C.ink : C.faint }}>
-                        {v ? v.toFixed(2) : "—"}
+                        {v || hasFreight ? v.toFixed(2) : "—"}
                       </div>
                     );
                   }
                   return (
                     <div key={site} style={{ padding: "3px 5px" }}>
                       <input
-                        value={drafts[k] !== undefined ? drafts[k] : (v ? String(v) : "")}
+                        value={drafts[k] !== undefined ? drafts[k] : (v || hasFreight ? String(v) : "")}
                         onChange={e => setDraft(site, cat, e.target.value)}
                         onFocus={e => e.target.select()}
                         onBlur={() => requestCell(site, cat)}
@@ -11137,13 +11140,31 @@ function StoreMonthly() {
   const shareOn = PLAT === "amazon" && SHARE_GROUP.every(s => STORES.includes(s));
   const GRID = `220px repeat(${Math.max(STORES.length, 1)}, minmax(150px, 1fr))`;
   const isCD = PLAT === "cdiscount";
+  const mano = PLAT === "manomano";
+  const loadToken = useRef(0);
+  const [manoError,setManoError] = useState("");
+  const getManoOrders = async (start,end) => {
+    const data=[];
+    for(let offset=0;;offset+=1000) {
+      const page=await supabase.from("order_records")
+        .select("store,qty,landed_cost,net_revenue,commission_amt,revenue_ht,promo_amt,eco_tax,refund,refund_amt,refund_shipped,refund_saleable,refund_reason,pnl_exclude")
+        .eq("platform","manomano").gte("order_date",start).lt("order_date",end)
+        .order("id").range(offset,offset+999);
+      if(page.error) return page;
+      data.push(...page.data);
+      if(page.data.length<1000) return {data};
+    }
+  };
   // ★ 敏感行：人工 / 场地 / 办公室费用明细 / 净利润 —— 只有 admin(KK) 与 黄丹(采购) 可见
   //   KK 2026-11-30 定：黄丹放开（她本来就只有飞鸟/野趣/屿阔三家, 天然只看到三家版本）；
   //   夏蕾 / 诗琪 / 泺伊 看不到，表格止于「店铺利润」。amz / CD / Mano 三个平台同一套规则。
   const SENSITIVE_ROWS = ["人工", "场地", "其他", "净利润"];
   const canSeeSensitive = role === "admin" || role === "cd_procurement";
   // CD 走二段直减科目表（订单预计毛利 / 店铺运维费用 / ...），amz + Mano 走原表 — KK 2026-12-12
-  const ROWS_ALL = isCD ? ROWS_CD : ROWS_AMZ;
+  const ROWS_ALL = isCD ? ROWS_CD : mano ? [
+    {k:"配送前毛利",type:"manoBase"}, {k:"实付配送费",type:"manoFee"},
+    {k:"各项成本",l:"其他运维费用",type:"auto"}, ...ROWS_AMZ.slice(2)
+  ] : ROWS_AMZ;
   const ROWS = canSeeSensitive ? ROWS_ALL : ROWS_ALL.filter(r => !SENSITIVE_ROWS.includes(r.k));
   const [drafts, setDrafts] = useState({});
   const [pendingMap, setPendingMap] = useState({});
@@ -11178,6 +11199,7 @@ function StoreMonthly() {
       const qq = q.eq("platform", PLAT);
       return sc ? qq.in("store", withShared ? [...sc, SHARE_STORE] : sc) : qq;
     };
+    const request=++loadToken.current;
     Promise.all([
       scoped(supabase.from("opsfee_monthly").select("*").eq("month", month)),
       scoped(supabase.from("store_monthly_costs").select("*").eq("month", month), true),
@@ -11187,7 +11209,7 @@ function StoreMonthly() {
         : Promise.resolve({ data: [], error: null }),
       scoped(supabase.from("store_other_expense").select("store, amount").gte("exp_date", offStart).lt("exp_date", offEnd)),
       // CD 平台额外取订单侧当月数据：贡献毛利(¥) + 已在毛利里扣过的平台费(€) — KK 2026-11-30
-      isCD
+      mano ? getManoOrders(offStart,offEnd) : isCD
         ? supabase.from("order_records")
             .select("order_date,store,gross_profit,commission_amt,fbc_fee,service_fee,eco_tax,refund_amt,value_bucket,refund,refund_saleable,refund_reason,landed_cost,qty")
             .eq("platform", "cdiscount")
@@ -11195,10 +11217,12 @@ function StoreMonthly() {
         : Promise.resolve({ data: [], error: null }),
     ]).then(([a, b, c, d, e]) => {
       if (a.error) alert("读取运维费用失败: " + a.error.message);
+      if(request!==loadToken.current) return;
+      setManoError(mano ? (a.error || b.error || d.error || e.error)?.message || "" : "");
       if (b.error) alert("读取手工录入失败(请先建表 store_monthly_costs): " + b.error.message);
       if (c.error) console.warn("读取办公室费用明细失败(请跑 sql/create_office_expense.sql): " + c.error.message);
       if (d.error) console.warn("读取店铺其他费用失败(请跑 sql/create_store_other_expense.sql): " + d.error.message);
-      if (e && e.error) console.warn("读取 CD 订单记录失败: " + e.error.message);
+      if (!mano && e && e.error) console.warn("读取 CD 订单记录失败: " + e.error.message);
       setOpsRows(a.data || []); setCostRows(b.data || []); setOtherRows(d.data || []); setCdOrders((e && e.data) || []); setLoaded(true);
       // 办公室费用: 带 region 取; 若 region 列还没建 (sql/office_expense_region.sql 未跑) → 退回只取 amount
       if (c.error && /column|schema cache|does not exist/i.test(c.error.message || "")) {
@@ -11238,7 +11262,7 @@ function StoreMonthly() {
     // CD 口径（KK 2026-11-30 定版）：月度核算的「收入」直接取订单毛利合计，
     //   而毛利里已经扣过佣金 / 配送履约 / 生产者延伸费三项 → 运维费用里这三类只用于账单核对，
     //   不能再进成本，否则重复扣两遍。剩下真正要扣的是「平台月费/服务费 + 仓储 + 广告 + 兜底」。
-    const catOK = (r) => (r.platform === "cdiscount"
+    const catOK = (r) => !(mano && r.category === FREIGHT) && (r.platform === "cdiscount"
       ? OPS_CATS_CD.includes(r.category) && !OPS_CD_ORDER_CATS.includes(r.category)
       : OPS_CATS.includes(r.category));
     const eur = opsRows.filter(r => r.store === store && catOK(r) && !Object.prototype.hasOwnProperty.call(OPS_MONTHLY_CATS, r.category))
@@ -11300,7 +11324,11 @@ function StoreMonthly() {
     STORES.forEach(s => Object.keys(cdBillCats(s)).forEach(c => set.add(c)));
     return [...OPS_CATS_CD.filter(c => set.has(c)), ...[...set].filter(c => !OPS_CATS_CD.includes(c))];
   })();
-  const shopProfit = (store) => (isCD
+  const manoResult = store => monthResult(cdOrders.filter(r=>r.store===store),
+    opsRows.filter(r=>r.store===store),rate);
+  const shopProfit = (store) => (mano
+    ? (manoResult(store).after ?? 0) - opsCost(store) - storeOtherTotal(store)
+    : isCD
     ? cdStoreContribution(store) - cdOpsFee(store) - storeOtherTotal(store)
     : manNum(store, "收入") - opsCost(store) - storeOtherTotal(store));
   // 办公室费用是公司级 → 只在 amz 平台扣一次；CD / Mano 的净利润 = 店铺利润 − 人工 − 场地（KK 2026-11-30）
@@ -11318,7 +11346,7 @@ function StoreMonthly() {
   const shareGroupProfit = () => SHARE_GROUP.reduce((s, st) => s + shopProfit(st), 0)
     - laborShared() - siteShared()
     - officeTotal;
-  const incomeEntered = (store) => (isCD ? cdHasOrders(store) : manVal(store, "收入") !== null);
+  const incomeEntered = (store) => (mano ? !manoError && manoResult(store).after !== null : isCD ? cdHasOrders(store) : manVal(store, "收入") !== null);
 
   // —— 录入: 同店铺运维费用 (缓存 → 确认提交 → 密码 → 入库) ——
   const setDraft = (store, item, v) => setDrafts(p => ({ ...p, [`${store}|${item}`]: v }));
@@ -11390,7 +11418,7 @@ function StoreMonthly() {
             </span>
           </div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
-            {isCD ? (
+            {mano ? <>{manoError ? "读取失败，暂停核算："+manoError : "单位 ¥ · 配送前毛利 − 实付配送费 − 其他运维费用 − 店铺其他费用。请在店铺运维费用 → 配送履约费录入实付欧元，确认无费用请填 0。"}</> : isCD ? (
               <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>二段直减</b>：订单预计毛利 − 店铺运维费用 − 店铺其他费用 = 店铺利润{canSeeSensitive ? "；净利润 = 店铺利润 − 人工 − 场地" : ""} · {month.slice(0, 7)} 订单 {cdOrders.length} 单</>
             ) : (
               <>每月独立一张 · 单位：人民币 ¥ · 店铺利润 = 收入−各项成本−店铺其他费用{canSeeSensitive ? ` · 净利润 = 店铺利润−人工−场地−办公室费用明细 · ${month.slice(0, 7)} 办公室费用明细汇总 ¥${officeTotal.toFixed(2)} ${officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}` : ""}</>
@@ -11540,6 +11568,12 @@ function StoreMonthly() {
                             style={{ width: "100%", padding: "6px 8px", textAlign: "right", background: pendingMap[sk] ? "#b0741420" : C.bg, border: `1px solid ${pendingMap[sk] ? "#b07414" : "#534AB7"}`, borderRadius: 6, color: C.ink, fontSize: 12, fontWeight: pendingMap[sk] ? 600 : 400, outline: "none" }} />
                         </div>
                       );
+                    }
+                    if (row.type === "manoBase" || row.type === "manoFee") {
+                      const {base,freight} = manoResult(st);
+                      const isFee=row.type==="manoFee";
+                      const val=isFee ? freight : base;
+                      return <div key={st} style={{...td,padding:"12px 10px"}}>{manoError ? "读取失败" : val===null ? (isFee ? "待录实付" : "订单数据不全") : val.toFixed(2)}</div>;
                     }
                     if (isAuto) {
                       const v = opsCost(st);
@@ -11726,7 +11760,7 @@ function StoreMonthly() {
 
       <div style={{ marginTop: 10, fontSize: 11, color: C.faint, lineHeight: 1.8 }}>
         · <b>平台</b> amz / CD / Mano 三个切换，一次只看一个平台的店。ManoMano 的店也叫「飞鸟」，和亚马逊飞鸟<b>分开各算各的</b>，不混在一列；CD 的店是「梦想」<br />
-        {isCD ? (
+        {mano ? <>· 配送前毛利按当月订单到手金额（未减预估配送）× 月汇率 − 到仓成本汇总，剔除直发。退款只计货损。实付配送费单独扣一次，未录入前不出最终利润。请勿在其他科目重复录入。<br /></> : isCD ? (
           <>
             · <b>订单预计毛利</b> = 订单明细页「到手¥ − 到仓成本¥」逐单合计；佣金/FBC/环保等细分列<b>只做展示、不参与核算</b>（KK 2026-12-12 定版）<br />
             · <b>店铺运维费用</b> = 当月「运维费用」该店全部类目合计(€) × 汇率，<b>整块直接扣</b>，不再做「账单 − 订单已扣」轧差<br />
