@@ -697,8 +697,8 @@ export default function App() {
           // 库存对账: 库存减少 vs 订单出单，运营/财务/供应链可见 — KK 2026-11-26 定
           ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
           ["afterstock", "售后库存"], ["orderrecords", "订单记录"],
-          // 单品月度订单统计: 紧跟「订单记录」+ admin/黄丹/财务专员 — 2026-09-18 KK 定
-          ...(["admin", "cd_procurement", "finance"].includes(curRole) ? [["ordersummary", "单品统计"]] : []),
+          // 单品月度订单统计: 紧跟「订单记录」+ admin/黄丹/财务专员 — 2026-09-18 KK 定；2026-12-28 KK 开放给诗琪(cd_promotion)+雪梅(cd_supplier)
+          ...(["admin", "cd_procurement", "finance", "cd_promotion", "cd_supplier"].includes(curRole) ? [["ordersummary", "单品统计"]] : []),
           // 店铺运维费用: admin + 成都·供应链 + 成都·采购(黄丹) + 财务专员 + 成都·推广(诗琪) — 2026-10-20 KK 定
           ...(["admin", "cd_supplier", "cd_procurement", "finance", "cd_promotion"].includes(curRole) ? [["opsfee", "运维费用"]] : []),
           // 成本台账: 所有成本项归集与缺失情况一目了然 — KK 2026-11-25 定
