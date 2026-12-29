@@ -7,3 +7,5 @@ const SUPABASE_ANON_KEY = "sb_publishable_c8ceRjjLPXK1JmHU6lCKgg_ABaUaYjb";
 // ↑↑↑ 替换完成后保存 ↑↑↑
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+export { SUPABASE_URL, SUPABASE_ANON_KEY };

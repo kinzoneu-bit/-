@@ -1,3 +1,4 @@
+import {readMonitor,mergeMonitor} from "./operationsMonitor"
 import React, {useEffect, useRef, useState} from "react"
 import {supabase} from "./lib/supabase"
 import template from "./OperationsView.txt?raw"
@@ -20,10 +21,10 @@ export default function OperationsPage({page,role}){
  useEffect(()=>{
   let live=true
   setSrc("");setError("")
-  Promise.all([supabase.from("eu_ops_snapshot").select("payload").eq("id","current").single(),readNotes()]).then(([result,rows])=>{
+  Promise.all([supabase.from("eu_ops_snapshot").select("payload").eq("id","current").single(),readNotes(),readMonitor()]).then(([result,rows,feed])=>{
    if(!live)return
    if(result.error||!result.data?.payload)throw Error()
-   const payload=result.data.payload
+   const payload=mergeMonitor(result.data.payload,feed)
    notes.current=rows.filter(validNote)
    const initial={payload,notes:notes.current,route:page==="asinlife"?"archives":"",canWrite}
    setSrc(template.replace("__PAYLOAD__",()=>JSON.stringify(initial).replaceAll("<","\\u003c")))
