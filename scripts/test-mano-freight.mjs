@@ -8,7 +8,12 @@ const fees=estimateOrders([a,b,c,{...a,platform:"amazon"},{...a,pnl_exclude:true
 assert.equal(fees.size,3);
 assert.equal(fees.get(a),2.23);
 assert.equal(fees.get(b),4.45);
-assert.equal(fees.get(c),4.85);
+assert.equal(fees.get(c),4.5);
+assert.equal(rates.has("C"),false);
+const confirmed=priceMap([{...c,fbc_fee_std:"4.85"}]);
+assert.equal(estimateOrders([c],confirmed).get(c),4.85);
+const platformOnly={...c,sku:null,plat_sku:"C"};
+assert.equal(estimateOrders([platformOnly],confirmed).get(platformOnly),4.85);
 assert.equal(orderProfit(a,8,6.68),66.56);
 const paid=amount=>({category:FREIGHT,amount});
 assert.deepEqual(monthResult([a], [paid("5"),paid(2),{category:"广告",amount:8}],8),{base:120,freight:56,after:64});

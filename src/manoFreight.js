@@ -11,7 +11,7 @@ export function beforeDelivery(r) {
   return round(Number(r.revenue_ht || 0) - Number(r.promo_amt || 0) - commission(r) - Number(r.eco_tax || 0));
 }
 
-// Fallback for unpriced SKUs: French local standard 1 kg bracket, 2026 HT.
+export const manoSku = r => r.sku || r.plat_sku;
 export function estimateOrders(rows, rates) {
   const groups = new Map(), fees = new Map();
   for (const r of rows) {
@@ -22,7 +22,7 @@ export function estimateOrders(rows, rates) {
     groups.get(id).push(r);
   }
   for (const lines of groups.values()) {
-    const cost = lines.map(r => rates.get(r.sku) ?? 4.85);
+    const cost = lines.map(r => rates.get(manoSku(r)) ?? 4.5);
     const cents = Math.round(Math.max(...cost) * 100);
     const qty = lines.map(r => Math.max(1,Number(r.qty)||1));
     const total = qty.reduce((a,b)=>a+b,0);

@@ -1,5 +1,5 @@
 import OperationsPage from './OperationsPage';
-import { FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
+import { manoSku, FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { supabase } from "./lib/supabase";
 
@@ -5703,7 +5703,7 @@ function OrderRecords() {
   const monthOpts = Array.from(new Set(rows.map(r => String(r.order_date || "").slice(0, 7)).filter(Boolean))).sort().reverse();
   const nOrders = new Set(view.map(r => r.order_no || r.ext_ref)).size;
   const nSkus = new Set(view.map(r => r.plat_sku || r.sku).filter(Boolean)).size;
-  const [manoRates,setManoRates] = useState(new Map());
+  const [manoRates,setManoRates] = useState(null);
   useEffect(()=>{
     let active=true;
     supabase.from("inventory").select("sku,platform,fbc_fee_std").eq("platform","manomano")
@@ -5714,7 +5714,7 @@ function OrderRecords() {
       });
     return ()=>{active=false};
   },[]);
-  const estimates = useMemo(()=>estimateOrders(rows,manoRates),[rows,manoRates]);
+  const estimates = useMemo(()=>estimateOrders(rows,manoRates ?? new Map()),[rows,manoRates]);
   const delivery = r => estimates.get(r) || 0;
   const isMano = (r) => (r.platform || "") === "manomano";
   const nullNum = (v) => v === null || v === undefined || v === "";
@@ -5873,6 +5873,9 @@ function OrderRecords() {
   // 财务明细整组（VAT → 运费返点）：看着像一条账单链，逐列摆出来太占宽，
   // 收成一组默认隐藏，点顶部三角展开 — KK 2026-12-11
   // 平台扣费链按平台各自的账期规则摆：左→右就是「客户付了多少 → 平台扣了哪些 → 最后到手」
+  const pendingFreight = manoRates ? [...new Set(view
+    .filter(r => estimates.has(r) && !manoRates.has(manoSku(r)))
+    .map(r => manoSku(r) || r.order_no || "SKU 缺失"))] : [];
   const isManoView = view.some(r => (r.platform || "amazon") === "manomano");
   const OC_FEE_DETAIL = [
     { k: "vat_amount", l: "VAT", w: 72, t: "eur", tip: "售价里含的 VAT — 亚马逊按站点税率拆出；ManoMano 法国 20%" },
@@ -5942,7 +5945,7 @@ function OrderRecords() {
     { k: "qty", l: "数量", w: 46 },
     { k: "revenue_ttc", l: "售价", w: 78, t: "eur", tip: "售价(含税) — 客户实际支付含 VAT" },
     // VAT → 运费返点 这一整段财务明细收成一组，默认隐藏，展开后接在「售价」之后 (KK 2026-12-11)
-    ...(isManoView ? [{k:"mano_est",l:"预估配送费",w:96,t:"eur",tip:"库存SKU标准€/单，同单取最高档按数量分摊。未填时暂估€4.85。月度只扣实付。"}] : []),
+    ...(isManoView ? [{k:"mano_est",l:"预估配送费",w:96,t:"eur",tip:"库存SKU标准€/单，同单取最高档按数量分摊。未填时暂估€4.50。月度只扣实付。"}] : []),
     ...(showFeeDetail ? OC_FEE_DETAIL : []),
     // FBC 配送费仅 Cdiscount 有：平台替我们发货收的出库配送费，与买家运费是两回事 — KK 2026-12-12 改名
     ...(view.some(r => (r.platform || "amazon") === "cdiscount")
@@ -6270,6 +6273,13 @@ function OrderRecords() {
       )}
 
       {!loaded && <div style={{ padding: 30, textAlign: "center", color: C.faint }}>加载中…</div>}
+
+      {pendingFreight.length > 0 && (
+        <div role="status" style={{background:"#ffb02020",border:"1px solid #d99520",borderRadius:8,padding:"10px 14px",marginBottom:10,fontSize:13,overflowWrap:"anywhere"}}>
+          <strong>Mano 配送费待确认 · {pendingFreight.join("、")}</strong>
+          <div>以上 SKU 暂按 €4.50/单估算。请运营核对 Mano 后台，在库存页补填「预估配送€/单」后重新打开订单页。</div>
+        </div>
+      )}
 
       {/* 两个折叠开关并排：① 财务明细整组（VAT→运费返点）② 退款类费用三项。
           平时都收着，表就只剩 售价/到手/毛利 这条主线；要逐项核账时点三角展开 (KK 2026-12-11) */}
