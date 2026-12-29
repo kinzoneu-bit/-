@@ -1,3 +1,4 @@
+import OperationsPage from './OperationsPage';
 import { FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { supabase } from "./lib/supabase";
@@ -731,7 +732,7 @@ export default function App() {
         {tab === "shelf" && <Shelf />}
         {tab === "overview" && <Overview siteEvals={siteEvals} onPick={(p) => { setSel(p); setTab("progress"); }} />}
         {tab === "skumap" && <SkuMapping />}
-        {tab === "track" && <PromoConfigTable page="track" />}
+        {tab === "track" && <OperationsPage page="track" role={curRole} />}
         {tab === "progress" && <LinkProgress />}
         {tab === "purchase" && <Purchase />}
         {tab === "shipments" && <Shipments />}
@@ -739,7 +740,7 @@ export default function App() {
         {tab === "stockrecon" && <StockRecon />}
         {tab === "afterstock" && <AfterStock />}
         {tab === "orderrecords" && <OrderRecords />}
-        {tab === "asinlife" && <PromoConfigTable page="asinlife" />}
+        {tab === "asinlife" && <OperationsPage page="asinlife" role={curRole} />}
         {tab === "keywordtrends" && (
           <React.Suspense fallback={<div>正在加载关键词趋势…</div>}>
             <KeywordTrendsPage userId={session.user.id} />

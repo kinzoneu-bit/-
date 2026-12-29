@@ -1,0 +1,399 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>日级跟进 · 连续跟踪</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f7;color:#183446;font:14px/1.65 "Microsoft YaHei",sans-serif}main{max-width:1320px;margin:auto;padding:24px}header,.flex,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3,p{margin:4px 0 9px}h1{font-size:26px}h2{font-size:21px}h3{font-size:16px}small,.sub{color:#597185;font-size:13px}button,input,select,textarea{color:inherit;font:inherit;background:white;border:1px solid #d7e1e6;border-radius:8px;padding:7px 12px;max-width:100%}button{cursor:pointer}button:hover{border-color:#078479}button.on,.primary{background:#056e66;color:white;border-color:#056e66}nav{margin:16px 0}section,article{background:white;border:1px solid #dde6ec;border-radius:14px;padding:18px;margin-bottom:14px}.layout{display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px}aside{max-height:85vh;overflow:auto}aside button{display:block;text-align:left;width:100%;padding:14px;margin-bottom:7px}aside button.sel{border-color:#008578;background:#e9f7f4;box-shadow:inset 4px 0 #008578}strong{font-size:16px}em{font-style:normal;font-size:12px;float:right;background:#e7edf2;padding:2px 7px;border-radius:5px}.warn{background:#ffebcb;color:#924608}.ok{background:#d9f4ed;color:#00695c}.strip{background:#17384b;color:#e6f0f4;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}.strip b{display:block;font-size:21px;color:white}.line{margin:0 0 0 7px;padding:0 0 18px 22px;border-left:2px solid #d9e7ea;position:relative;overflow-wrap:anywhere}.line:before{content:'';position:absolute;left:-7px;top:6px;width:11px;height:11px;border-radius:50%;background:#7c9bad}.act:before{background:#008378}.act b{color:#03786e}.compare{padding:10px 14px;background:#eff7f6;border-radius:8px;margin:6px 0}textarea{width:100%;resize:vertical;margin:8px 0}form{background:#f4f8fa;padding:14px;border-radius:10px;margin:12px 0}a{color:#056e66}.bars{height:72px;display:flex;align-items:end;gap:3px;margin-top:12px}.bars div{flex:1;background:#91b3c2;position:relative;min-width:0}.bars .hot{background:#06887c}.bars .mark:before{content:'◆';position:absolute;top:-21px;font-size:11px;color:#c57711}summary{cursor:pointer;color:#056e66}#msg{color:#a44c07} @media(max-width:800px){main{padding:12px}.layout{display:block}aside{max-height:245px;margin-bottom:14px}section,article{padding:13px}}
+
+body{background:#edf2f9;color:#18355c;font-size:13px}main{max-width:1680px;padding:18px 24px;margin:auto}
+.top{background:#fff;padding:10px 26px;border-bottom:1px solid #d7e2f0}.top strong{font-size:18px}.top span{color:#00867b;margin-left:14px}
+button,input,select{padding:7px 12px;border-radius:6px;border-color:#d4e0ef}button.on{background:#e3f7f4;color:#00796f;border-color:#94ded4;font-weight:bold}
+section,article{border-color:#dae4f2;border-radius:12px;padding:15px 17px;margin-bottom:12px}nav{margin:0;gap:4px}nav button{border-color:transparent}
+#platform{color:white;background:#00867b;font-weight:bold}h1{font-size:18px}.filter{border-top:1px solid #e6edf6;padding-top:12px;margin-top:12px}#search{flex:1;min-width:180px}#store{min-width:175px}
+#metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}#metrics b{display:block;font-size:27px;line-height:1.45}#metrics section{padding:12px 18px;cursor:pointer}#metrics section:hover{border-color:#00867b}
+.dot{display:inline-block;width:7px;height:7px;background:#00867b;border-radius:50%;margin-right:7px}
+.scroll{overflow:auto;max-height:62vh;border-radius:9px;border:1px solid #dce5f0}table{width:100%;border-spacing:0;text-align:left;white-space:nowrap}
+th{position:sticky;top:0;background:#203c67;color:white;font-size:12px;padding:10px}td{padding:10px;border-bottom:1px solid #e2eaf5}tbody tr{cursor:pointer}tr:nth-child(even){background:#f7faff}tbody tr:hover{background:#e9f7f5}
+td strong{color:#007d75;font-size:14px}td small{display:block;max-width:185px;text-overflow:ellipsis;overflow:hidden;font-size:12px}
+.down{color:#c13b23}.up{color:#00867b}.pill{display:inline-block;border-radius:5px;padding:2px 7px;font-size:12px}.note{margin:10px 0;color:#536e93;font-size:12px}
+dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(900px,100%);height:100%;max-width:100%;max-height:100%;border:none;padding:0;background:#f3f6fa;color:inherit}
+dialog::backdrop{background:#142b4f77}body:has(dialog[open]){overflow:hidden}#detail{padding:16px}.drawerhead{background:white;padding:14px 20px;position:sticky;top:0;z-index:2;border-bottom:1px solid #dae4f2}
+@media(max-width:800px){main,.top{padding:10px}#metrics{grid-template-columns:1fr 1fr;gap:6px}#metrics section{padding:10px;margin-bottom:4px}#metrics b{font-size:22px}.filter{gap:6px}#store{min-width:0}#search{flex-basis:100%}}
+</style>
+<header class=top><span id=refreshDate></span><div class=flex><button id=exp>导出记录</button><button onclick="$('info').hidden=!$('info').hidden">数据说明</button></div></header>
+<main><section id=info hidden>已确认的记录保存至共享看板。销量含后续退款，缺单日按 0 试算，库存缺失为未知。提醒解除后仍保留复查计划。前台独立截至 12 月 29 日。 </section>
+<section><header><div class=flex><select id=platform><option value="">全部平台</option><option>Amazon</option><option>CD</option><option>Mano</option></select><h1 id=heading>日级跟进</h1></div>
+<nav><button id=work onclick="route('')">跟进清单</button><button id=book onclick="route('archives')">ASIN 生命周期</button><button id=traffic onclick="route('traffic')">浏览与转化</button><button id=site onclick="route('front')">前台核查</button><button id=complianceBtn></button><button class=primary onclick="route('archives');$('find').focus()">＋ 主动跟进</button></nav></header>
+<div class="flex filter"><select id=store></select><select id=region></select><input id=search placeholder="搜索商品、ASIN、SKU 或编号"><label id=asof>观察截至 <select id=day></select></label><button id=latest>回到最新</button><button id=reset>重置</button></div></section>
+<details id=sync style="margin-bottom:10px"></details><dialog id=complianceDrawer><header class=drawerhead><strong id=complianceTitle></strong><button onclick="$('complianceDrawer').close()">关闭 ✕</button></header><div id=complianceBody style="padding:16px"></div></dialog><div id=msg role=status></div><section id=flow hidden><h2>法国站 · 浏览与转化</h2><p><span id=periodFlow></span>　同星期对比。按店铺和子 ASIN 统计，件数转化 = 件数 ÷ 会话。变化仅供核查，低销量商品不据此自动告警。</p>
+<p class="pill warn" id=flowDates></p>
+<div class="flex note"><select id=shopFlow onchange="drawTraffic()"><option value="">两家店铺</option><option>乾霖</option><option>俊业</option></select><select id=modeFlow onchange="drawTraffic()"><option value="">全部变化</option><option>覆盖待核</option><option>任一下降</option><option>会话减少</option><option>件数转化下降</option><option>缺日待核</option></select><input id=queryFlow placeholder="商品或 ASIN" oninput="drawTraffic()"><b id=flowCount></b></div>
+<div class=scroll><table><thead><tr><th>商品 / 店铺</th><th>订单商品数</th><th>件数</th><th>浏览量</th><th>会话</th><th>件数转化</th><th>观察结果</th><th></th></tr></thead><tbody id=flowRows></tbody></table></div></section>
+<dialog id=flowDrawer><header class=drawerhead><strong id=flowTitle></strong><button onclick="$('flowDrawer').close()">关闭 ✕</button></header><div id=flowBody style="padding:16px"></div></dialog>
+<div id=queue><section id=overview></section><section id=basic></section><div id=metrics></div><section><header><nav id=tabs></nav><select id=sort><option>复查优先</option><option>销量降幅最大（件）</option><option>最近新增</option></select></header>
+<header class=note><span id=period></span><span>点击商品查看事件时间线、记录措施或安排复查</span></header>
+<div class=scroll><table><thead><tr><th>商品 / SKU</th><th>店铺 · 站点</th><th>前 7 天 → 近 7 天（件）</th><th>近 28 天</th><th>先查什么</th><th>最近记录</th><th>复查日</th><th>状态</th><th></th></tr></thead><tbody id=list></tbody></table></div></section>
+<dialog id=drawer><header class=drawerhead><strong id=subject></strong><div class=flex><button class=primary onclick="$('txt').focus()">＋ 记一次跟进</button><button onclick="$('drawer').close()" aria-label="关闭">✕</button></div></header><div id=detail></div></dialog></div><div id=panel hidden><input id=find style="width:100%;margin-bottom:12px" placeholder="搜索品名、编号、店铺、站点或 SKU"><div class=layout><aside id=links></aside><div id=profile></div></div></div><div id=evidence hidden></div></main>
+<script>
+const initial=__PAYLOAD__,{xs,days,cases,front,business,refresh}=initial.payload, $=s=>document.getElementById(s),by=Object.fromEntries(xs.map(x=>[x.id,x])),esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),key='eu-follow-20261228-v1',plus=(d,n)=>new Date(Date.parse(d)+864e5*n).toISOString().slice(0,10),short=d=>d.slice(5),sum=q=>q.reduce((s,n)=>s+n,0)
+let log=[],i=days.length-1,tab=0,pick=-1
+log=initial.notes;let currentRoute=initial.route
+$('day').innerHTML=days.slice(83).reverse().map(d=>'<option>'+d+'</option>').join('')
+function restoreManual(){
+ for(let e of log){
+  const x=xs.find(x=>x.uid===e.uid)
+  if(!x||!e.manual||cases.some(c=>c.key===e.key)||days.indexOf(e.date)<83)continue
+  cases.push({id:x.id,n:cases.length,start:days.indexOf(e.date),end:days.length-1,h:'主动跟进',manual:true,key:e.key})
+ }
+}
+cases.forEach((c,n)=>{let x=by[c.id];c.n=n;c.key=JSON.stringify([x.p,x.store,x.r,x.sku,c.h,days[c.start]])})
+restoreManual()
+function state(c){
+ let rows=log.filter(e=>e.key==c.key&&e.date<=days[i]).sort((a,b)=>a.date.localeCompare(b.date)),last=rows.at(-1),closed=last?.kind=='结束跟进',due=last?.due,active=c.end>=i,over=due&&due<=days[i]
+ let label=closed?'已结束':over?'到期复查':due?'跟进中':active?'待处理':'已解除'
+ return {rows,last,closed,due,active,over,label}
+}
+
+const filters=['platform','store','region']
+// 展示名称与合同键分开，已有跟进记录仍使用原键。
+const storeName=x=>x.p==='Mano'&&x.store==='43644023'?'FlyingBird EU MF':x.store
+const regionName=x=>x.p==='Mano'&&x.store==='43644023'?'FR':x.r
+function options(id,label,values){
+ const el=$(id),old=el.value,choices=[...new Set(values)].sort()
+ el.replaceChildren(new Option(label,''),...choices.map(v=>new Option(v,v)))
+ el.value=choices.includes(old)?old:''
+}
+function syncFilters(){
+ const available=xs.filter(x=>!$('platform').value||x.p===$('platform').value)
+ options('store','全部店铺',available.map(storeName))
+ const stores=available.filter(x=>!$('store').value||storeName(x)===$('store').value)
+ options('region','全部站点',stores.map(regionName))
+}
+syncFilters()
+function clearFilters(){
+ for(const id of [...filters,'search'])$(id).value=''
+ syncFilters();$('sort').selectedIndex=0
+}
+$('reset').onclick=()=>{clearFilters();tab=0;$('latest').click()}
+for(const id of [...filters,'sort'])$(id).onchange=()=>{if(id==='platform'||id==='store')syncFilters();render()}
+$('drawer').onclick=e=>{if(e.target===$('drawer')&&e.clientX<$('drawer').getBoundingClientRect().left)$('drawer').close()}
+const flowDays=['乾霖','俊业'].map(name=>{
+ const counts={}
+ for(const r of business.filter(r=>r.shop===name))for(const d of Object.keys(r.daily))counts[d]=(counts[d]||0)+1
+ const dates=Object.keys(counts).sort(),last=dates.at(-1)
+ const baseline=dates.slice(-14).map(d=>counts[d]).sort((a,b)=>a-b)
+ return {name,last,thin:new Set(dates.filter(d=>counts[d]<baseline[Math.floor(baseline.length/2)]*.6))}
+})
+const endFlow=flowDays.map(x=>x.last).sort()[0]
+$('periodFlow').textContent=plus(endFlow,-12)+' 至 '+plus(endFlow,-7)+' → '+plus(endFlow,-5)+' 至 '+endFlow
+$('flowDates').textContent=flowDays.map(t=>t.name+'至 '+t.last+([...t.thin].some(d=>d>=plus(endFlow,-12))?'（有日期行数偏少，覆盖待核）':'')).join('　')+'。缺日不补零。'
+$('refreshDate').textContent=(refresh?'API 快照':'历史快照')+' · 订单至 '+days.at(-1)
+$('sync').innerHTML=refresh?'<summary>数据更新 '+esc(refresh.time.replace('T',' '))+'　·　各来源进度'+(refresh.errors.length?'　⚠ 部分数据沿用旧值':'')+'</summary><section>最近有记录的日期，不代表整日同步完成。<p>'+Object.entries(refresh.dates).map(([k,v])=>esc(k==='43644023'?'Mano 订单':k)+' '+esc(v)).join('　')+'</p>前台监控仍为独立历史快照。'+esc(refresh.errors.join('、'))+'</section>':''
+const fmt=v=>v==null?'—':esc(v)
+const pct=(u,s)=>u!=null&&s>0?(100*u/s).toFixed(1)+'%':'—'
+const orderCount=(links,date)=>new Set(links.flatMap(x=>x.orders[date]||[])).size
+function compareFlow(r){
+ const group=start=>{
+  const a=Array.from({length:6},(_,j)=>r.daily[plus(endFlow,start+j)]).filter(Boolean)
+  const total=k=>a.length===6&&a.every(v=>Number.isFinite(v[k]))?sum(a.map(v=>v[k])):null
+  return {n:a.length,s:total('sessions'),v:total('pv'),u:total('units'),m:total('items')}
+ }
+ const a=group(-12),b=group(-5),flags=[]
+ if([...flowDays.find(t=>t.name===r.shop).thin].some(d=>d>=plus(endFlow,-12)&&d<=endFlow&&d!==plus(endFlow,-6)))flags.push('覆盖待核')
+ if(a.n+b.n<12)flags.push('缺日待核')
+ else if(!flags.length){
+  if(b.s<a.s)flags.push('会话减少')
+  if(a.s&&b.s&&a.u!=null&&b.u!=null&&b.u*a.s<a.u*b.s)flags.push('件数转化下降')
+  if(!b.s)flags.push('转化不可算')
+ }
+ return {a,b,flags}
+}
+function overview(){
+ const term=$('search').value.trim().toLowerCase()
+ const links=xs.filter(x=>[x.p,storeName(x),regionName(x)].every((v,j)=>!$(filters[j]).value||$(filters[j]).value===v)&&[x.name,x.sku,x.asin,x.id,storeName(x),regionName(x),x.p].join(' ').toLowerCase().includes(term))
+ const metrics=j=>[orderCount(links,days[j]),sum(links.map(x=>x.q[j]))]
+ const [n,u]=metrics(i),[m,v]=metrics(i-1)
+ const risks=front.filter(t=>t.reason),reviews=front.filter(t=>t.reviewChange)
+ const flow=business.filter(r=>compareFlow(r).flags.some(f=>f==='会话减少'||f==='件数转化下降'))
+ $('overview').innerHTML='<header><div><b>'+days[i]+'　订单 '+n+' 单　·　销量 '+u+' 件</b>　<small>前日 '+m+' 单 / '+v+' 件　按平台、店铺内订单号去重，完整日待核</small></div></header>'+
+ (i===days.length-1?'<div class="flex note"><b>独立快照 · 不随筛选</b><button onclick="openDeclines()">双店法国 · 会话或转化下降 '+flow.length+' 款　'+short(endFlow)+'</button><button onclick="route(\'front\')">前台核查 '+risks.length+' 款 · 评分变化 '+reviews.length+' 款　12/29</button><span>'+[...new Set(risks.map(t=>esc(t.reason)))].join(' / ')+'</span></div>':'')
+}
+function dailyReport(r,until){
+ const rows=Object.entries(r.daily).filter(([d])=>d<=until).reverse()
+ return '<div class=scroll><table><thead><tr><th>日期</th><th>订单商品数</th><th>件数</th><th>会话</th><th>浏览量</th><th>件数转化</th><th>推荐报价占比</th></tr></thead><tbody>'+rows.map(([d,t])=>'<tr><td>'+d+'</td><td>'+fmt(t.items)+'</td><td>'+fmt(t.units)+'</td><td>'+fmt(t.sessions)+'</td><td>'+fmt(t.pv)+'</td><td>'+pct(t.units,t.sessions)+'</td><td>'+ (t.box==null?'—':fmt(t.box)+'%')+'</td></tr>').join('')+'</tbody></table></div>'
+}
+function linkedReport(x){
+ const r=business.find(t=>t.ids.includes(x.id))
+ if(!r||days[i]<'2026-12-15')return ''
+ return '<article><details><summary>法国站业务报告 · '+esc(r.asin)+'　查看每日浏览与转化</summary><p>店铺子 ASIN 口径，包含该 ASIN 下的不同 SKU。缺行不补零。</p>'+dailyReport(r,days[i])+'</details></article>'
+}
+function drawTraffic(){
+ const term=$('queryFlow').value.trim().toLowerCase(),shop=$('shopFlow').value,mode=$('modeFlow').value
+ const rows=business.map(r=>({...r,...compareFlow(r)})).filter(r=>(!shop||shop===r.shop)&&[r.label,r.asin].join(' ').toLowerCase().includes(term)&&(!mode||r.flags.includes(mode)||mode==='任一下降'&&r.flags.some(f=>['会话减少','件数转化下降'].includes(f)))).sort((x,y)=>Number(x.flags.includes('缺日待核'))-Number(y.flags.includes('缺日待核'))||(x.b.u-x.a.u)-(y.b.u-y.a.u))
+ $('flowCount').textContent=rows.length+' 组'
+ $('flowRows').innerHTML=rows.map(r=>{
+  const {a,b}=r,li=business.findIndex(t=>t.asin===r.asin&&t.shop===r.shop)
+  const diff=(v,w)=>fmt(v)+' → '+fmt(w)
+  return '<tr onclick="inspectFlow('+li+')"><td><strong>'+esc(r.label)+'</strong><small>'+r.shop+' · '+r.asin+'</small></td><td>'+diff(a.m,b.m)+'</td><td>'+diff(a.u,b.u)+'</td><td>'+diff(a.v,b.v)+'</td><td>'+diff(a.s,b.s)+'</td><td>'+diff(pct(a.u,a.s),pct(b.u,b.s))+'</td><td><span class="pill '+(r.flags.length?'warn':'ok')+'">'+(r.flags.join(' · ')||'未见下降')+'</span><small>有记录 '+a.n+' / 6 天 → '+b.n+' / 6 天</small></td><td><button>逐日 ›</button></td></tr>'
+ }).join('')||'<tr><td colspan=8>没有匹配记录。</td></tr>'
+}
+function inspectFlow(n){
+ const r=business[n],t=front.find(t=>t.asin===r.asin)
+ $('flowTitle').textContent=r.label+' · '+r.shop+' FR · '+r.asin
+ $('flowBody').innerHTML='<article><p>仅列出有记录的日期。订单商品数与去重订单数不同，件数转化按件数 ÷ 会话计算。</p>'+dailyReport(r,days.at(-1))+'</article>'+
+ (t?'<article><b>12/29 法国前台 · 店铺归属未核</b><p>'+esc([t.reason||t.offer,t.reviewChange,t.review_raw].filter(Boolean).join(' · '))+'</p>不用于解释此前流量变化。</article>':'')+
+ '<article><h3>经营链接</h3>'+ (r.ids.map(id=>'<button onclick="openBook('+xs.indexOf(by[id])+')">'+esc(by[id].sku)+' · 档案与主动跟进 →</button>').join(' ')||'没有核实的店铺 SKU 映射，暂不自动建单。')+'</article>'
+ $('flowDrawer').showModal()
+}
+function frontSummary(){
+ const flagged=front.filter(t=>t.reason||t.reviewChange)
+ return '<section><h2>法国站 · 12/29 前台核查</h2><p>覆盖 '+front.length+' 款自有商品。以下仅列需核查或有变化的商品，点击查看证据。未核实店铺归属，不写入店铺待办。</p><div class=scroll><table><thead><tr><th>商品</th><th>可售 / 页面</th><th>评分 / 评数 · 12/24 → 12/29</th><th>核查方向</th></tr></thead><tbody>'+flagged.map(t=>'<tr onclick="document.getElementById(\'asin'+t.asin+'\').scrollIntoView()"><td><strong>'+esc(t.name)+'</strong></td><td>'+esc(t.reason||t.offer)+'</td><td>'+fmt(t.baseline_review)+' → '+fmt(t.review_raw)+'</td><td>'+esc(t.reviewChange||t.context?.review||'核对前台及报价')+'</td></tr>').join('')+'</tbody></table></div></section>'
+}
+
+function openDeclines(){ $('queryFlow').value='';$('shopFlow').value='';$('modeFlow').value='任一下降';route('traffic') }function simpleOrders(){
+ const p=$('platform').value,term=$('search').value.trim().toLowerCase()
+ const lines=['CD','Mano'].filter(v=>!p||v===p).map(v=>{
+  const mano=v==='Mano',from=mano?'2026-12-02':days[0]
+  const links=xs.filter(x=>x.p===v&&x.first<=days[i]&&(!$('store').value||storeName(x)===$('store').value)&&(!$('region').value||regionName(x)===$('region').value)&&[x.name,x.sku,storeName(x),x.id,regionName(x),x.p].join(' ').toLowerCase().includes(term))
+  if(mano&&days[i-13]<from)return '<p>Mano · 新合同从 12/02 起观察，暂不足两周，不跨合同比较。</p>'
+  if(!links.length)return ''
+  const count=(g,j)=>new Set(g.flatMap(x=>days.slice(j-6,j+1).flatMap(d=>x.orders[d]||[]))).size
+  const rows=links.map(x=>({x,a:count([x],i-7),b:count([x],i)})).sort((u,w)=>u.b-u.a-(w.b-w.a))
+  const a=count(links,i-7),b=count(links,i),drops=rows.filter(r=>r.b<r.a)
+  return '<details '+(p?'open':'')+'><summary><strong>'+v+'　'+a+' → '+b+' 单</strong>　<span class="'+(b<a?'down':'up')+'">'+(b===a?'持平':b<a?'减少 '+(a-b)+' 单':'增加 '+(b-a)+' 单')+'</span>　'+drops.length+' 个 SKU 订单减少　·　展开核查</summary><p class=sub>'+ (mano?'FlyingBird EU MF · 法国 · 含准备中订单。旧合同最后记录 10/18，停更待核，未并入比较。':'按店铺内订单号去重。优先核对库存。')+' 同一订单含多个 SKU 时，逐行单量不能直接相加。</p><div class=scroll><table><thead><tr><th>商品 / SKU</th><th>前 7 天</th><th>近 7 天</th><th>增减</th><th>当日库存</th><th>跟进</th></tr></thead><tbody>'+rows.map(({x,a,b})=>'<tr onclick="openBook('+xs.indexOf(x)+')"><td>'+esc(x.name)+(x.name===x.sku?'':'<small>'+esc(x.sku)+'</small>')+'</td><td>'+a+'</td><td>'+b+'</td><td class="'+(b<a?'down':'')+'">'+(b>a?'+':'')+(b-a)+'</td><td>'+(x.v[days[i]]??'未知')+'</td><td><button>商品档案 · 跟进 →</button></td></tr>').join('')+'</tbody></table></div></details>'
+ }).join('')
+ $('basic').hidden=!lines
+ $('basic').innerHTML='<header><b>订单减少核查</b><small>'+short(days[i-13])+' 至 '+short(days[i-7])+' → '+short(days[i-6])+' 至 '+short(days[i])+'　仅对比已记录订单，低频波动不自动建单</small></header>'+lines
+}
+
+// 合规按站点和 ASIN 建档，未确认店铺归属时不写入店铺事件。
+function chinaDay(){return new Date(Date.now()+8*3600000).toISOString().slice(0,10)}
+function complianceItems(){
+ const items=new Map()
+ for(const t of front.filter(t=>t.context?.status==='链接冻结')){
+  const id='compliance:'+t.site+':'+t.asin+':'+t.date
+  items.set(id,{id,site:t.site,asin:t.asin,name:t.name,start:t.date,reason:t.context.note,rows:[]})
+ }
+ for(const r of log.filter(r=>r.type==='compliance')){
+  if(!items.has(r.key))items.set(r.key,{id:r.key,site:r.site,asin:r.asin,name:r.name,reason:r.reason,rows:[]})
+  const item=items.get(r.key)
+  item.start=r.start;item.rows.push(r)
+ }
+ return [...items.values()].map(t=>{
+  const last=t.rows.at(-1),closed=last?.kind==='已恢复可购买'
+  return {...t,last,closed,status:closed?'已解决':last?.kind||'待认领',days:Math.round((Date.parse(closed?last.date:chinaDay())-Date.parse(t.start))/864e5)}
+ }).sort((a,b)=>Number(a.closed)-Number(b.closed)||a.start.localeCompare(b.start))
+}
+function complianceBadge(){
+ const items=complianceItems()
+ $('complianceBtn').textContent='链接合规 · '+items.filter(t=>!t.closed).length+' 待办'
+}
+function complianceList(){
+ const items=complianceItems()
+ $('complianceTitle').textContent='链接合规 · 处理记录'
+ $('complianceBody').innerHTML='<article><header><h3>合规同事跟进</h3><button id=newCompliance>＋ 登记异常</button></header><p>共享处理记录，暂不自动分派。按北京时间计算自然日差，同日解决记 0 天。</p>'+
+ items.map((t,n)=>'<section><header><strong>'+esc(t.name)+'</strong><span class="pill '+(t.closed?'ok':'warn')+'">'+esc(t.status)+'</span></header><small>'+esc(t.site+' · '+t.asin)+'　'+esc(t.start)+' 发现</small><p>'+esc(t.reason)+'</p><p>'+esc(t.last?.owner||'待合规同事认领')+'　·　'+(t.closed?'解决用时':'已持续')+' '+t.days+' 天'+(t.last?.due?'　复查 '+esc(t.last.due):'')+'</p><button data-index="'+n+'">'+(t.closed?'查看处理过程':'上报进度')+' →</button></section>').join('')+'</article>'
+ $('newCompliance').onclick=()=>complianceEdit()
+ for(const b of $('complianceBody').querySelectorAll('[data-index]'))b.onclick=()=>complianceEdit(items[+b.dataset.index])
+ const d=$('complianceDrawer')
+ if(!d.open)d.showModal()
+ d.scrollTop=0
+}
+function fromFront(n){
+ const t=front[n]
+ complianceList()
+ complianceEdit(complianceItems().find(x=>x.site===t.site&&x.asin===t.asin&&!x.closed),t)
+}
+function complianceEdit(t,seed){
+ const last=t?.last,today=chinaDay()
+ $('complianceTitle').textContent=t?.name||'登记链接异常'
+ const field=(id,label,value='',attr='')=>'<label>'+label+' <input id="'+id+'" value="'+esc(value)+'" '+attr+'></label>'
+ $('complianceBody').innerHTML='<article><button id=backCompliance>← 返回合规清单</button>'+
+ (t?'<h2>'+esc(t.site+' · '+t.asin)+'</h2><p>'+esc(t.reason)+'</p><p>发现于 '+esc(t.start)+'　·　'+(t.closed?'解决用时':'已持续')+' '+t.days+' 天</p>'+
+ t.rows.map(r=>'<div class="line act"><b>'+esc(r.date+'　'+r.kind)+'</b>　'+esc(r.owner)+(r.caseNo?'　Case '+esc(r.caseNo):'')+'<br>'+esc(r.text)+(r.due?'　复查 '+esc(r.due):'')+'</div>').join(''):'')+
+ (t?.closed?'<div class=compare>已于 '+last.date+' 确认恢复可购买</div>':
+ '<form id=reportCompliance><div class=flex>'+
+ (!t?field('cName','品名',seed?.name,'required')+field('cSite','站点',seed?.site||'amazon.fr','required')+field('cAsin','ASIN',seed?.asin,'required pattern="[a-zA-Z0-9]{10}"')+field('cReason','异常原因',seed?.reason,'required'):'')+
+ (!last?field('cStart','首次发现',t?.start||seed?.date||today,'type=date required max="'+today+'"'):'')+
+ field('cOwner','跟进人',last?.owner,'required')+field('cDate','处理日期',today,'type=date required max="'+today+'"')+
+ '<label>进展 <select id=cKind><option>已认领</option><option>已补材料</option><option>已开 Case</option><option>平台已回复</option><option>等待审核</option><option>已恢复可购买</option></select></label>'+
+ field('cNo','Case 编号',[...(t?.rows||[])].reverse().find(r=>r.caseNo)?.caseNo)+
+ field('cDue','复查日',last?.due||'','type=date')+'</div><textarea id=cText required rows=3 placeholder="补充了什么材料、平台回复或恢复可购买的核实结果"></textarea><p id=cError class=down></p><button class=primary>确认提交</button>　仅确认恢复可购买后结束计时。</form>')+'</article>'
+ $('backCompliance').onclick=complianceList
+ $('complianceDrawer').scrollTop=0
+ if(t?.closed)return
+ const val=id=>$(id).value.trim()
+ function sync(){
+  $('cDate').min=last?.date||val('cStart')
+  $('cNo').required=val('cKind')==='已开 Case'
+  $('cDue').disabled=val('cKind')==='已恢复可购买'
+  $('cDue').min=val('cDate')
+  if($('cDue').value<val('cDate'))$('cDue').value=''
+ }
+ $('reportCompliance').onchange=sync;sync()
+ $('reportCompliance').onsubmit=async e=>{
+  e.preventDefault()
+  const fail=s=>$('cError').textContent=s
+  const r={type:'compliance',key:t?.id||'compliance:'+crypto.randomUUID(),site:t?.site||val('cSite').toLowerCase(),asin:t?.asin||val('cAsin').toUpperCase(),name:t?.name||val('cName'),reason:t?.reason||val('cReason'),start:last?.start||val('cStart'),owner:val('cOwner'),date:val('cDate'),kind:val('cKind'),text:val('cText'),caseNo:val('cNo'),due:$('cDue').disabled?'':val('cDue')}
+  if(!r.name||!r.reason||!r.site||!r.owner||!r.text||($('cNo').required&&!r.caseNo))return fail('请填写必填内容。')
+  if(!t&&complianceItems().some(x=>!x.closed&&x.asin===r.asin&&x.site===r.site))return fail('该站点已有未解决记录，请从清单继续跟进。')
+  if(!await save(r))return fail($('msg').textContent)
+  complianceBadge();complianceEdit(complianceItems().find(x=>x.id===r.key))
+ }
+}
+$('complianceBtn').onclick=complianceList
+complianceBadge()
+
+function render(){
+ overview();simpleOrders()
+ const items=cases.filter(c=>{
+ const x=by[c.id]
+ return c.start<=i&&[x.p,storeName(x),regionName(x)].every((v,j)=>!$(filters[j]).value||$(filters[j]).value===v)&&[x.name,x.sku,regionName(x),storeName(x),x.p,x.id,x.asin,c.h].join(' ').toLowerCase().includes($('search').value.trim().toLowerCase())
+ }).map(c=>{
+ const q=by[c.id].q,a=sum(q.slice(i-13,i-6)),b=sum(q.slice(i-6,i+1))
+ return {...c,...state(c),a,b,d:b-a}
+ })
+ const groups=[items.filter(c=>!c.closed&&(c.active||c.due)),items.filter(c=>c.over),items.filter(c=>c.due),items.filter(c=>!c.active&&!c.due&&!c.closed),items.filter(c=>c.closed),items]
+ $('tabs').innerHTML=groups.map((g,n)=>'<button class="'+(tab==n?'on':'')+'" onclick="switchTab('+n+')">'+['待办','到期复查','有计划','提醒解除','已结束','全部历史'][n]+'　'+g.length+'</button>').join('')
+
+ $('metrics').innerHTML=[['待办事件',0,'含仍需复查的已解除提醒'],['到期复查',1,'截至 '+days[i]+' 已到期'],['已约复查',2,'含已到期的计划'],['已结束',4,'已记录结束结论']].map(([name,n,h],j)=>'<section onclick="switchTab('+n+')"><i class=dot style="background:'+['#00867b','#d68426','#4378bd','#868bbb'][j]+'"></i>'+name+'<b>'+groups[n].length+'</b><small>'+h+'</small></section>').join('')
+ $('period').textContent='销量对比　'+short(days[i-13])+' 至 '+short(days[i-7])+' → '+short(days[i-6])+' 至 '+short(days[i])+'　·　每行一个事件'
+ const mode=$('sort').selectedIndex
+ const visible=groups[tab].sort((a,b)=>mode===1?a.d-b.d:mode===2?b.start-a.start:(a.due||'9999').localeCompare(b.due||'9999')||b.start-a.start||a.d-b.d)
+ $('list').innerHTML=visible.map(c=>{
+ const x=by[c.id],focus=c.over?'复查上次措施':c.closed?'查看结论':c.due?'跟踪措施效果':!c.active?'查看解除记录':c.h==='库存待核'?'核对可售库存':'核对可售与销量'
+ const j=c.start,trigger=c.manual?'主动跟进':c.h==='库存待核'?'库存快照为 0':c.h==='短期断单'?'连续 '+(j-x.q.slice(0,j+1).findLastIndex(Boolean))+' 天无单':'前 56 天 '+sum(x.q.slice(j-83,j-27))+' 件，近 28 天 '+sum(x.q.slice(j-27,j+1))+' 件'
+ return '<tr onclick="choose('+c.n+')"><td><strong>'+esc(x.name)+'</strong><small title="'+esc(x.sku)+'">'+esc(x.sku)+'</small></td><td>'+esc(storeName(x)+' · '+regionName(x))+'<small>'+x.p+' · '+x.id+'</small></td><td>'+c.a+' → '+c.b+'　<b class="'+(c.d<0?'down':c.d>0?'up':'')+'">'+(c.d>0?'+':'')+(c.d||'持平')+'</b></td><td>'+sum(x.q.slice(i-27,i+1))+' 件</td><td><span class="pill '+(c.over||c.active&&!c.closed&&!c.due?'warn':'ok')+'">'+focus+'</span><small>'+short(days[c.start])+' · '+c.h+'</small><small style="max-width:none">'+trigger+'</small></td><td>'+(c.last?esc(c.last.kind)+'<small title="'+esc(c.last.text)+'">'+esc(c.last.text)+'</small>':'—')+'</td><td class="'+(c.over?'down':'')+'">'+(c.due?short(c.due):'—')+'</td><td>'+c.label+'</td><td><button>详情 ›</button></td></tr>'
+ }).join('')||'<tr><td colspan=9 style="text-align:center;padding:36px">当前没有匹配事件，可切换到全部历史或重置筛选。</td></tr>'
+ if($('drawer').open)choose(pick)
+}
+function switchTab(n){tab=n;render()}
+function choose(n){
+ pick=n;show(cases[n])
+ $('subject').textContent=by[cases[n].id].name+' · '+cases[n].h
+ if(!$('drawer').open)$('drawer').showModal()
+ $('drawer').scrollTop=0
+}
+function show(c){
+ let x=by[c.id],{rows,last,closed,due,active,over,label}=state(c),q=x.q,base=c.start,entries=[],marks=rows.map(r=>days.indexOf(r.date))
+ const add=(j,t,s,act=false)=>entries.push({j,t,s,act})
+ add(base,c.manual?'主动发起':'首次提醒 · '+c.h,'近28天 '+sum(q.slice(base-27,base+1))+' 件，前56天 '+sum(q.slice(base-83,base-27))+' 件。库存 '+(x.v[days[base]]??'未知')+'。')
+ if(!active)add(c.end+1,'提醒条件解除','当天记录 '+q[c.end+1]+' 件。解除不代表措施有效，已约复查继续保留。')
+ let prev=base
+ for(let e of rows){
+  let j=days.indexOf(e.date),n=Math.min(7,i-j),next=q.slice(j+1,j+1+n),first=next.findIndex(v=>v>0)
+  let cmp=n?'措施前 '+n+' 天 '+sum(q.slice(j-n,j))+' 件 → 后 '+n+' 天 '+sum(next)+' 件。'+(first>=0?'之后首次有成交记录 '+days[j+1+first]:'期间暂无成交记录'):'尚无后续业务日数据'
+  let subsequent=marks.some(k=>k>j&&k<=j+n)
+  add(j,e.kind,esc(e.text)+(e.due?'　·　约定 '+e.due+' 复查':'')+(e.kind=='记录措施'?'<div class=compare>'+cmp+(subsequent?' · 期间另有记录':'')+'</div>':''),true)
+  prev=j
+ }
+ if(due)add(days.indexOf(due)<0?days.length:days.indexOf(due),over?'复查已到期':'计划复查',esc(last.text),false)
+ let today=days[i],start=Math.min(base-7,i-27),qq=q.slice(start,i+1)
+ let timeline=entries.sort((a,b)=>a.j-b.j).map(e=>'<div class="line '+(e.act?'act':'')+'"><b>'+(e.t.includes('复查')&&['计划复查','复查已到期'].includes(e.t)?due:days[e.j])+'　'+esc(e.t)+'</b><br>'+e.s+'</div>').join('')
+ let others=cases.filter(k=>k.id==c.id&&k.n!=c.n&&k.start<=i)
+ $('detail').innerHTML='<article><header><h2>'+esc(x.name)+' · '+c.h+'</h2><b>'+label+'</b></header><small>'+esc([x.p,storeName(x),regionName(x),x.sku,x.id].join('　/　'))+'</small> <button onclick="openBook('+xs.indexOf(x)+')">查看商品档案 →</button><section class=strip><div>首次出现<b>'+short(days[base])+'</b></div><div>'+(c.manual?'自发起':'连续触发')+'<b>'+(Math.min(i,c.end)-base+1)+' 天</b></div><div>最近7天 / 前7天<b>'+sum(q.slice(i-6,i+1))+' / '+sum(q.slice(i-13,i-6))+' 件</b></div><div>下次复查<b>'+(due||'未安排')+'</b></div></section><small>每日成交件数　绿色为本轮观察期，◆ 为人工记录</small><div class=bars>'+qq.map((v,k)=>{let j=k+start;return '<div class="'+(j>=base&&j<=c.end?'hot ':'')+(marks.includes(j)?'mark':'')+'" title="'+days[j]+' · '+v+' 件" style="height:'+Math.max(3,69*v/Math.max(1,...qq))+'px"></div>'}).join('')+'</div><header><small>'+days[start]+'</small><small>'+today+'</small></header></article><article><header><h3>跟进时间线</h3><small>同一事件保留全部措施和复查结果</small></header>'+timeline+
+ '<form id=editor><div class=flex><select id=kind><option>记录措施</option><option>复查结果</option><option>结束跟进</option></select>发生日 <input type=date id=when required min="'+(last?.date||days[base])+'" max="'+today+'" value="'+today+'"></div><textarea id=txt required rows=2 placeholder="具体做了什么？复查时重点看什么变化？"></textarea><div class=flex id=plan>下次复查 <input type=date required id=due><button type=button onclick="setDue(3)">+3 天</button><button type=button onclick="setDue(7)">+7 天</button><button type=button onclick="setDue(14)">+14 天</button></div><p><small id=tip></small></p><button class=primary>确认提交</button> <small>新记录更新下一次复查，旧安排留在历史中。</small></form>'+
+ '<details><summary>逐日查看成交和库存变化</summary>'+days.slice(base,i+1).map((d,k)=>'<div>'+d+'　'+q[k+base]+' 件　库存 '+(x.v[d]??'未知')+(marks.includes(k+base)?'　◆ 已记录':'')+'</div>').join('')+'</details><p class=sub>前后对比不含措施当天，取等长区间，最长7天。缺成交记录按0试算，库存空缺为未知。变化不能单独证明措施有效。</p>'+others.map(t=>'<button onclick="choose('+t.n+')">同商品其他事件 · '+days[t.start]+' '+t.h+'</button>').join('')+'</article>'
+ $('detail').insertAdjacentHTML('beforeend',linkedReport(x))
+ $('kind').value=over?'复查结果':'记录措施'
+ $('kind').onchange=()=>{$('due').disabled=$('kind').value=='结束跟进';$('plan').style.display=$('due').disabled?'none':'flex';$('txt').placeholder=$('due').disabled?'记录结论和结束原因':'记录措施或复查结果'}
+ $('when').onchange=()=>setDue(7);setDue(7);$('due').onchange=hint
+ $('editor').onsubmit=async e=>{e.preventDefault();if(!$('txt').value.trim())return
+ const entry={uid:x.uid,key:c.key,date:$('when').value,text:$('txt').value.trim(),kind:$('kind').value,due:$('due').disabled?'':$('due').value}
+ if(!await save(entry))return
+ tab=entry.due?0:4;render();$('msg').textContent='已保存到共享看板 · '+entry.date+' '+entry.kind}
+}
+function hint(){$('tip').textContent=$('due').value>days.at(-1)?'复查超出历史快照，当前仅保留计划，无后续实绩或推送。':'切换观察日期至复查日可查看到期状态。'}
+function setDue(n){if(!$('when').value)return;$('due').min=plus($('when').value,1);$('due').value=plus($('when').value,n);hint()}
+$('day').onchange=()=>{i=days.indexOf($('day').value);$('msg').textContent='';paint()}
+$('latest').onclick=()=>{$('day').value=days.at(-1);$('day').onchange()}
+$('search').oninput=render
+$('exp').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(log,null,2)],{type:'application/json'}));a.download='跟进记录.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+async function save(entry){
+ if(!initial.canWrite){alert('当前账号仅可查看');return false}
+ if(window.pendingSave)return false
+ window.pendingSave=true
+ try{
+ const id=crypto.randomUUID()
+ const ok=await new Promise(resolve=>{
+  const receive=e=>{
+   if(e.source!==parent||e.data?.type!=='eu-result'||e.data.id!==id)return
+   clearTimeout(timer);window.removeEventListener('message',receive);resolve(e.data.ok)
+   if(e.data.error)alert(e.data.error)
+  }
+  const timer=setTimeout(()=>{window.removeEventListener('message',receive);alert('未收到保存确认，请刷新核对后再操作');resolve(false)},120000)
+  window.addEventListener('message',receive)
+  parent.postMessage({type:'eu-submit',id,entry},'*')
+ })
+ if(ok)log.push(entry)
+ return ok
+ }finally{window.pendingSave=false}
+}
+function route(hash){
+ currentRoute=hash
+ $('find').value='';$('msg').textContent='';paint()
+}
+function openBook(n){route(xs[n].uid)}
+function openEvent(n){
+ clearFilters();tab=5;route('');choose(n)
+}
+function paint(){
+ $('drawer').close()
+ const hash=currentRoute,site=hash==='front',traffic=hash==='traffic',book=hash&&!site&&!traffic
+ $('flowDrawer').close();$('flow').hidden=!traffic
+ $('heading').textContent=traffic?'浏览与转化':site?'法国站前台核查':book?'产品生命周期 · 商品档案':'日级跟进'
+ for(const id of [...filters,'search','reset'])$(id).hidden=!!hash
+ $('asof').hidden=$('latest').hidden=site||traffic
+ $('queue').hidden=!!hash;$('panel').hidden=!book;$('evidence').hidden=!site
+ for(const id of ['work','book','site','traffic'])$(id).className=id===(traffic?'traffic':site?'site':book?'book':'work')?'on':''
+ $('day').disabled=$('latest').disabled=site
+ if(traffic)drawTraffic()
+ else if(site){
+  $('evidence').innerHTML=frontSummary()+front.map(t=>
+   '<article id=asin'+t.asin+'><header><h3>'+esc(t.name)+'</h3><button onclick="fromFront('+front.indexOf(t)+')">合规跟进</button><b>'+esc(t.date)+'</b></header>'+esc([t.site,t.asin,t.page==='ok'?t.offer||'可售未知':t.page,t.price||'价格未知','评分 / 评数 '+(t.review_raw||'未知'),'退货徽章 '+({absent:'未见',present:'出现'}[t.return_state]||'未知')].join('　·　'))+'<p>'+esc(t.bsr||'排名未知')+' · '+esc(t.purchase_raw||'购买徽章未知')+'</p>'+business.map((r,n)=>r.asin===t.asin?'<button onclick="inspectFlow('+n+')">'+r.shop+' · 查看往期浏览与转化</button>':'').join('')+'<div class=compare>同日 FR 库存快照 · 无店铺字段，不能确认该报价可售<br>'+ (t.inventory.length?t.inventory.map(r=>esc(r.sku)+'　可用 '+(r.avail==null?'未知':esc(r.avail)+' 件')).join('<br>'):'无匹配记录，库存未知')+(t.context?'<p><b>'+esc(t.context.source)+' · '+esc(t.context.status)+'</b>　'+esc(t.context.note)+'</p><p>复查建议　'+esc(t.context.review)+'</p>':t.offer?.includes('indisponible')&&t.inventory.some(r=>r.avail>0)?'<p><b>前台不可购买，快照有库存。原因待核。</b></p>':'')+'</div><p class=sub>'+esc(t.source)+'</p></article>').join('')
+ }else if(book)catalog(hash)
+ else render()
+}
+function catalog(hash){
+ const term=$('find').value.trim().toLowerCase()
+ const group=xs.filter(x=>x.first<=days[i]&&[x.asin,x.name,x.p,storeName(x),regionName(x),x.store,x.sku,x.id,x.uid].join(' ').toLowerCase().includes(term))
+ const selected=group.find(x=>x.uid===hash)||(hash==='archives'||term?group[0]:null)
+ $('links').innerHTML='<p>成交档案 · '+group.length+' 组</p>'+group.map(x=>'<button class="'+(x===selected?'sel':'')+'" onclick="selectLink('+xs.indexOf(x)+')"><strong>'+esc(x.name)+'</strong><br><small>'+esc([x.id,x.p,storeName(x),regionName(x),x.sku].join(' · '))+'</small></button>').join('')
+ if(!selected){$('profile').textContent='当前日期或搜索条件下没有对应档案。';return}
+ profile(selected)
+}
+function selectLink(n){
+ const top=$('links').scrollTop
+ currentRoute=xs[n].uid;paint();$('links').scrollTop=top
+}
+function profile(x){
+ const events=cases.filter(c=>c.id===x.id&&c.start<=i).sort((a,b)=>b.start-a.start)
+ const open=events.find(c=>c.manual&&!state(c).closed)
+ const windows=x.windows.filter(w=>w[2]<=days[i])
+ const stock=days.slice(0,i+1).findLast(d=>x.v[d]!=null)
+ const qty=n=>sum(x.q.slice(i-n+1,i+1))
+ $('profile').innerHTML='<article><small>产品生命周期　/　基础档案　·　'+x.id+'</small><h2>'+esc(x.name)+'</h2>'+esc([x.p,storeName(x),regionName(x),x.sku].join('　/　'))+
+ '<section class=strip><div>订单截至<b>'+days[i]+'</b></div><div>近 7 天<b>'+qty(7)+' 件</b></div><div>'+(x.p==='Mano'?'合同期内近 28 天':'近 28 天')+'<b>'+qty(28)+' 件</b></div><div>样本首单至今<b>'+(i-days.indexOf(x.first)+1)+' 天</b></div></section>'+
+ (x.p==='Mano'?'<p>新合同 43644023 · 12/02 起可见，含准备中订单。历史不足，不跨合同补零。</p>':'')+'<p>首笔可见订单 '+x.first+'　·　最近库存快照 '+(stock?stock+'，'+x.v[stock]+' 件':'未知')+(x.asin&&days[i]>='2026-12-15'?'　·　法国报告见下方':'　·　流量未匹配')+'</p><small>按订单发生日统计，含后续退款。缺单日按 0 试算，完整日待核。首单不代表上架。暂不评级或计算 EVA。</small></article>'+
+ '<article><h3>跟进与复查 · '+events.length+'</h3>'+events.map(c=>{
+  const s=state(c)
+  return '<section><button onclick="openEvent('+c.n+')">'+days[c.start]+'　'+c.h+' →</button>　'+s.label+(s.due?' · 复查 '+s.due:'')+s.rows.map(e=>'<p>'+esc([e.date,e.kind,e.text].join(' · '))+'</p>').join('')+'</section>'
+ }).join('')+(open?'<button onclick="openEvent('+open.n+')">继续已有主动跟进</button>':
+ '<form id=init><b>主动发起跟进 · '+days[i]+'</b><textarea required rows=2 id=note placeholder="记录原因和已采取的措施，无需等待提醒"></textarea>复查日期 <input required type=date id=review min="'+plus(days[i],1)+'" value="'+plus(days[i],7)+'"> <button class=primary>保存并查看时间线</button><p class=sub>保存至共享看板，超出快照的复查无实绩或推送。</p></form>')+'</article>'+
+ '<article><h3>历史回测</h3>'+(windows.map(([w,a,b,...v])=>'<p>'+esc(w)+' · '+a+' 至 '+b+'　每 30 天 '+v.join(' / ')+' 件</p>').join('')||'截至观察日暂无完整回测窗口。')+'</article>'
+ $('profile').insertAdjacentHTML('beforeend',linkedReport(x))
+ if(!open)$('init').onsubmit=async e=>{
+  e.preventDefault()
+  const text=$('note').value.trim()
+  if(!text)return
+  if(log.some(r=>r.uid===x.uid&&r.manual&&r.date>days[i])){$('msg').textContent='后续已有主动跟进，请切回最新日期核对。';return}
+  const entry={uid:x.uid,manual:true,key:x.uid+'-'+crypto.randomUUID(),date:days[i],text,kind:'记录措施',due:$('review').value}
+  if(await save(entry)){restoreManual();openEvent(cases.length-1)}
+ }
+}
+$('find').oninput=()=>catalog('archives')
+window.onhashchange=()=>{$('find').value='';paint()}
+if(!initial.canWrite){
+ const css=document.createElement('style')
+ css.textContent='form,#newCompliance,.drawerhead .primary,nav .primary{display:none!important}'
+ document.head.appendChild(css)
+}
+paint()
+</script></html>
