@@ -113,7 +113,7 @@ function overview(){
  const risks=front.filter(t=>t.reason),reviews=front.filter(t=>t.reviewChange)
  const flow=business.filter(r=>compareFlow(r).flags.some(f=>f==='会话减少'||f==='件数转化下降'))
  $('overview').innerHTML='<header><div><b>'+days[i]+'　订单 '+n+' 单　·　销量 '+u+' 件</b>　<small>前日 '+m+' 单 / '+v+' 件　按平台、店铺内订单号去重，完整日待核</small></div></header>'+
- (i===days.length-1?'<div class="flex note"><b>独立快照 · 不随筛选</b><small>'+feedNotice()+'</small><button onclick="openDeclines()">双店法国 · 会话或转化下降 '+flow.length+' 款　'+short(endFlow)+'</button><button onclick="route(\'front\')">前台核查 '+risks.length+' 款 · 评分变化 '+reviews.length+' 款　'+esc(front[0].date)+'</button><span>'+[...new Set(risks.map(t=>esc(t.reason)))].join(' / ')+'</span></div>':'')
+ (i===days.length-1?'<div class="flex note"><b>独立快照 · 不随筛选</b><small>'+feedNotice()+'</small><button onclick="openDeclines()">双店法国 · 会话或转化下降 '+flow.length+' 款　'+short(endFlow)+'</button><button onclick="route(\'front\')">前台核查 '+risks.length+' 款 · 评分变化 '+reviews.length+' 款　'+esc([...new Set(front.map(t=>t.date))].sort().join(' / '))+'</button><span>'+[...new Set(risks.map(t=>esc(t.reason)))].join(' / ')+'</span></div>':'')
 }
 function dailyReport(r,until){
  const rows=Object.entries(r.daily).filter(([d])=>d<=until).reverse()
@@ -146,18 +146,19 @@ function feedNotice(){
  const m=initial.payload.monitor||{}
  if(m.error)return '读取监控投递状态失败，显示历史快照'
  if(!m.day)return '尚未收到 Grok 自动投递，当前为历史快照'
- return (m.day<m.today?'法国今日尚未收到日报 · ':'')+'最近收到 '+esc(m.day)+' · 自有页面读取成功 '+(m.valid??0)+' / '+front.length+' · 竞品返回 '+(m.competitors?.length||0)+' / 23'
+ return (m.day<m.today?'法国今日尚未收到日报 · ':'')+'最近观测日 '+esc(m.day)+' · 各商品最近一次观测中，自有页面读取成功 '+(m.valid??0)+' / '+front.length+' · 竞品返回 '+(m.competitors?.length||0)+' / 23'
 }
 function feedPanel(){
  const m=initial.payload.monitor||{},r=m.organic
  const table=(labels,rows)=>'<div class=scroll><table><thead><tr>'+labels.map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+rows.map(a=>'<tr>'+a.map(v=>'<td>'+fmt(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
- return '<section><b>'+feedNotice()+'</b><p>未采集、受限和页面错误不计入读取成功。评分只对比同邮编的有效报告。</p>'+
- (m.competitors?.length?'<details><summary>竞品对照</summary>'+table(['ASIN','页面','星级','评数','报价'],m.competitors.map(t=>[t.asin,t.page,t.stars,t.ratings,t.price]))+'</details>':'')+
- (r?'<details><summary>自然位 · '+esc(r.report_day)+'</summary>'+table(['ASIN','关键词','自然位','深度','邮编'],r.items.map(t=>[t.asin,t.keyword,t.state==='found'?t.rank:t.state==='not_found'?'深度内未找到':'未知',t.depth,t.postcode]))+'</details>':'<small>自然位尚未收到自动投递</small>')+'</section>'
+ return '<section><b>'+feedNotice()+'</b><p>按商品保留最近一次观测，日期均为法国当地日期。邮编未知时不比较评分，报价及可售状态需复核。</p>'+
+ (m.coverage||[]).map(c=>'<p>'+esc(c.date)+'　自有 '+c.own+' · 竞品 '+(c.total-c.own)+' · 邮编未知 '+c.unknown+' 条</p>').join('')+
+ (m.competitors?.length?'<details><summary>竞品对照</summary>'+table(['ASIN','法国观测日','邮编','页面','星级','评数','报价'],m.competitors.map(t=>[t.asin,t.date,t.postcode||"未知",t.page,t.stars,t.ratings,t.price]))+'</details>':'')+
+ (r?'<details><summary>自然位 · '+esc(r.report_day)+'</summary>'+table(['ASIN','关键词','自然位','深度','邮编'],r.items.map(t=>[t.asin,t.keyword,t.state==='found'?t.rank:t.state==='not_found'?'深度内未找到':'未知',t.depth,t.postcode||'未知']))+'</details>':'<small>自然位尚未收到自动投递</small>')+'</section>'
 }
 function frontSummary(){
  const flagged=front.filter(t=>t.reason||t.reviewChange)
- return '<section><h2>法国站 · '+esc(front[0].date)+' 前台核查</h2><p>覆盖 '+front.length+' 款自有商品。以下仅列需核查或有变化的商品，点击查看证据。未核实店铺归属，不写入店铺待办。</p><div class=scroll><table><thead><tr><th>商品</th><th>可售 / 页面</th><th>评分 / 评数 · 前次 → 本次</th><th>核查方向</th></tr></thead><tbody>'+flagged.map(t=>'<tr onclick="document.getElementById(\'asin'+t.asin+'\').scrollIntoView()"><td><strong>'+esc(t.name)+'</strong></td><td>'+esc(t.reason||t.offer)+'</td><td>'+fmt(t.baseline_review)+(t.baseline_date?' ('+esc(t.baseline_date)+')':'')+' → '+fmt(t.review_raw)+'</td><td>'+esc(t.reviewChange||t.context?.review||'核对前台及报价')+'</td></tr>').join('')+'</tbody></table></div></section>'
+ return '<section><h2>法国站 · '+esc([...new Set(front.map(t=>t.date))].sort().join(' / '))+' 前台核查（各商品观测日见明细）</h2><p>覆盖 '+front.length+' 款自有商品。以下仅列需核查或有变化的商品，点击查看证据。未核实店铺归属，不写入店铺待办。</p><div class=scroll><table><thead><tr><th>商品及观测日</th><th>可售 / 页面</th><th>评分 / 评数 · 前次 → 本次</th><th>核查方向</th></tr></thead><tbody>'+flagged.map(t=>'<tr onclick="document.getElementById(\'asin'+t.asin+'\').scrollIntoView()"><td><strong>'+esc(t.name)+'</strong> · '+esc(t.date)+'</td><td>'+esc(t.reason||t.offer)+'</td><td>'+fmt(t.baseline_review)+(t.baseline_date?' ('+esc(t.baseline_date)+')':'')+' → '+fmt(t.review_raw)+'</td><td>'+esc(t.reviewChange||t.context?.review||'核对前台及报价')+'</td></tr>').join('')+'</tbody></table></div></section>'
 }
 
 function openDeclines(){ $('queryFlow').value='';$('shopFlow').value='';$('modeFlow').value='任一下降';route('traffic') }function simpleOrders(){
@@ -360,7 +361,7 @@ function paint(){
  if(traffic)drawTraffic()
  else if(site){
   $('evidence').innerHTML=feedPanel()+frontSummary()+front.map(t=>
-   '<article id=asin'+t.asin+'><header><h3>'+esc(t.name)+'</h3><button onclick="fromFront('+front.indexOf(t)+')">合规跟进</button><b>'+esc(t.date)+'</b></header>'+esc([t.site,t.asin,t.page==='ok'?t.offer||'可售未知':t.page,t.price||'价格未知','评分 / 评数 '+(t.review_raw||'未知'),'退货徽章 '+({absent:'未见',present:'出现'}[t.return_state]||'未知')].join('　·　'))+'<p>'+esc(t.bsr||'排名未知')+' · '+esc(t.purchase_raw||'购买徽章未知')+'</p>'+business.map((r,n)=>r.asin===t.asin?'<button onclick="inspectFlow('+n+')">'+r.shop+' · 查看往期浏览与转化</button>':'').join('')+'<div class=compare>同日 FR 库存快照 · 无店铺字段，不能确认该报价可售<br>'+ (t.inventory.length?t.inventory.map(r=>esc(r.sku)+'　可用 '+(r.avail==null?'未知':esc(r.avail)+' 件')).join('<br>'):'无匹配记录，库存未知')+(t.context?'<p><b>'+esc(t.context.source)+' · '+esc(t.context.status)+'</b>　'+esc(t.context.note)+'</p><p>复查建议　'+esc(t.context.review)+'</p>':t.offer?.includes('indisponible')&&t.inventory.some(r=>r.avail>0)?'<p><b>前台不可购买，快照有库存。原因待核。</b></p>':'')+'</div><p class=sub>'+esc(t.source)+'</p></article>').join('')
+   '<article id=asin'+t.asin+'><header><h3>'+esc(t.name)+'</h3><button onclick="fromFront('+front.indexOf(t)+')">合规跟进</button><b>'+esc(t.date)+'</b></header>'+esc([t.site,t.asin,t.page==='ok'?t.offer||'可售未知':t.page,t.price||'价格未知','评分 / 评数 '+(t.review_raw||'未知'),'退货徽章 '+({absent:'未见',present:'出现'}[t.return_state]||'未知')].join('　·　'))+'<p>'+esc(t.bsr||'排名未知')+' · '+esc(t.purchase_raw||'购买徽章未知')+'</p>'+business.map((r,n)=>r.asin===t.asin?'<button onclick="inspectFlow('+n+')">'+r.shop+' · 查看往期浏览与转化</button>':'').join('')+'<div class=compare>同日 FR 库存快照 · 无店铺字段，不能确认该报价可售<br>'+ (t.inventory.length?t.inventory.map(r=>esc(r.sku)+'　可用 '+(r.avail==null?'未知':esc(r.avail)+' 件')).join('<br>'):'无匹配记录，库存未知')+(t.context?'<p><b>'+esc(t.context.source)+' · '+esc(t.context.status)+'</b>　'+esc(t.context.note)+'</p><p>复查建议　'+esc(t.context.review)+'</p>':t.offer?.includes('indisponible')&&t.inventory.some(r=>r.avail>0)?'<p><b>前台不可购买，快照有库存。原因待核。</b></p>':'')+'</div><p class=sub>'+esc(t.source)+' · 配送邮编 '+esc(t.postcode||'未知')+'</p></article>').join('')
  }else if(book)catalog(hash)
  else render()
 }
