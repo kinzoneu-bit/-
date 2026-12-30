@@ -1,4 +1,4 @@
-import {prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
+import {refundInfo,netProfit,prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
 import OperationsPage from './OperationsPage';
 import { manoSku, FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
@@ -5433,14 +5433,8 @@ function amazonOrderMath(rowRate) {
   //   可售   → 货退回可再卖，货值冲回 → 只按「未退的件数」算成本
   //   不可售 → 全损，整单成本照扣（卖出没退的 + 退回来废掉的）
   //   待核   → 保守先按整单成本扣，运营核完自动改
-  // refund_qty = 退款件数（财务退款事件回写），没有则按整单件数
-  const amzCostQtyOf = (r) => {
-    const qty = Number(r.qty || 1);
-    const isRef = String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
-    if (!isRef || r.refund_saleable !== true) return qty;
-    const rq = nullNum(r.refund_qty) ? qty : Number(r.refund_qty);
-    return Math.max(qty - rq, 0);
-  };
+  // 仅明确可售且无未退回标记的件数冲回成本。
+  const amzCostQtyOf = r => Number(r.qty??1)-refundInfo(r).restored;
   const amzGpOf = (r) => {
     // KK 2026-12-15：FBA 配送费还没出（service_fee 为空）→ 毛利/毛利率先空着，不统计。
     // 缺 FBA 费按 0 算会把毛利虚高，等 SP-API 财务事件回写后自动恢复真值；
@@ -5448,7 +5442,8 @@ function amazonOrderMath(rowRate) {
     if (amzFbaFeeOf(r) === null) return null;
     const net = amzNetEurOf(r);
     if (net === null || nullNum(r.landed_cost)) return null;
-    const refund = nullNum(r.refund_amt) ? 0 : Number(r.refund_amt);
+    if(refundInfo(r).refunded && nullNum(r.refund_amt)) return null;
+    const refund = Math.abs(Number(r.refund_amt||0));
     const rate = amzRateOf(r);
     // 亚马逊 FBA 赔偿（如客户退货赔付）计入该行毛利，冲减退款损失（KK 2026-12-15）
     return Number(((net - refund) * rate
@@ -5457,6 +5452,7 @@ function amazonOrderMath(rowRate) {
   };
   // 毛利率分母固定「含税售价 × 汇率快照」，不跟到手¥走
   const amzGmOf = (r) => {
+    if(refundInfo(r).partial)return null;
     const g = amzGpOf(r);
     const base = Number(r.revenue_ttc || 0) * amzRateOf(r);
     return (g === null || !(base > 0)) ? null : g / base;
@@ -5511,15 +5507,19 @@ function OrderSummary() {
         readPages("item_profit_ads", "*", ["pid","period"]),
         readPages("item_profit_history", "*", ["store","asin","week_start"]),
         fetchAll("product_keys","platform,sku,asin"),
-        fetchAll("ad_weekly_history","platform,report_type,campaign,period_start,period_end,currency,spend"),
+        fetchAll("ad_weekly_history","platform,report_type,report_day,campaign,period_start,period_end,currency,spend"),
       ]);
       const rates = new Map((fxRows.data || []).map(r=>[String(r.month).slice(0,7), Number(r.rate)]));
       const fees = estimateOrders(orRows,priceMap(ivRows));
       const rowRate=r=>rates.get(String(r.order_date).slice(0,7))||7.2;
-      const {amzGpOf,amzRateOf,isAmz}=amazonOrderMath(rowRate);
+      const {amzGpOf,amzRateOf,amzVatOf,isAmz}=amazonOrderMath(rowRate);
       for (const r of orRows) {
         r.rate=isAmz(r)?amzRateOf(r):r.platform==="cdiscount"&&+r.net_revenue>0&&+r.converted>0?+r.converted/+r.net_revenue:rowRate(r);
-        if(isAmz(r)) r.gross_profit=amzGpOf(r);
+        if(isAmz(r)) {
+          r.gross_profit=amzGpOf(r);
+          r.estimated=!(+r.fx_snapshot>0)||r.vat_amount==null||+r.vat_amount!==amzVatOf(r)||
+            (r.region==='FR'&&r.digital_fee==null)||(refundInfo(r).refunded&&r.refund_saleable==null);
+        } else if(refundInfo(r).partial) { r.gross_profit=null; continue; }
         if(r.platform==="manomano") r.gross_profit=orderProfit(r,rowRate(r),fees.get(r)||0);
       }
       if (!alive) return;
@@ -5535,7 +5535,7 @@ function OrderSummary() {
 
   const [query,setQuery]=useState("");
   const accounts=plat?PLAT_ACCOUNTS[plat]||[]:[...new Set(Object.values(PLAT_ACCOUNTS).flat())];
-  const isRef = (r) => String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
+  const isRef = r => refundInfo(r).refunded;
   const period = fromDate || toDate ? `${fromDate || "不限"} ~ ${toDate || "不限"}` : "全部日期";
   const scope = `${PLATFORM_LABEL[plat] || "全部平台"} / ${account || "全部账号"} / ${period}`;
 
@@ -5553,7 +5553,7 @@ function OrderSummary() {
     return true;
   });
   const bySku=summarize(view,ads,plat,account,fromDate,toDate,cnMap);
-  const net = x => (x.pending && !x.settled) || !x.days.size || x.noStore ? null : x.gp-x.ad;
+  const net = netProfit;
   const margin = (gp,rev) => gp!=null && rev>0 ? gp/rev : null;
   const retRate = (returns, sales) => (returns + sales) > 0 ? returns / (returns + sales) : null;
   // 排序栏（KK 2026-12-16）：按所选列的数值排序，比例列用计算值；null 恒沉底
@@ -5565,7 +5565,7 @@ function OrderSummary() {
       case "retRate": return retRate(x.returns, x.sales);
       case "revenue": return x.revenue;
       case "gp": return x.gp;
-      case "gm": return margin(x.gp, x.base);
+      case "gm": return margin(x.review?null:x.gp, x.base);
       case "ad": return x.ad;
       case "net": return net(x);
       case "npm": return margin(net(x), x.base);
@@ -5611,13 +5611,17 @@ function OrderSummary() {
 
   const [info,setInfo]=useState(false);
   const reset=()=>{setQuery("");setPlat("");setAccount("");setFromDate("");setToDate("");setSortKey("sales");setSortAsc(false)};
-  const columns=[["name","商品 / SKU"],["sales","销量"],["returns","退货数"],["retRate","退货率"],["revenue","营业额"],["gp","毛利"],["gm","毛利率"],["ad","广告费"],["net","广告后利润"],["npm","广告后利润率"]];
-  const profitText=x=>yuan(net(x))+(net(x)!=null&&(x.pending||x.missing)?"*":"");
-  const grossText=x=>x.pending&&!x.settled?"待结算":yuan(x.gp);
-  const summary={...total,missing:incomplete>0};
+  const columns=[["name","商品 / SKU"],["sales","销量"],["returns","退款件数"],["retRate","退款率"],["revenue","已知营业额"],["gp","毛利"],["gm","毛利率"],["ad","广告费"],["net","广告后利润"],["npm","广告后利润率"]];
+  const profitText=x=>net(x)==null?"待核":(x.estimated?"暂估 ":"实算 ")+yuan(net(x));
+  const grossText=x=>!x.settled?"待核":(x.pending?"小计 ":x.estimated?"暂估 ":"")+yuan(x.gp);
+  total.missing=incomplete>0||list.some(x=>net(x)==null);
+  total.review=list.some(x=>x.review);
+  total.unknownQty=list.some(x=>x.unknownQty);
+  total.estimated=list.some(x=>x.estimated);
+  const summary=total;
   const kpis=[
-    ["营业额",yuan(total.revenue),total.sales+" 件销量 · "+total.returns+" 件退货"],
-    ["产品毛利",grossText(total),"毛利率 "+pct(margin(total.gp,total.base)),total.gp],
+    ["已知营业额",yuan(total.revenue),total.unknownQty?"退款件数待核":total.sales+" 件销量 · "+total.returns+" 件退款"],
+    ["产品毛利",grossText(total),"毛利率 "+pct(margin(total.review?null:total.gp,total.base)),total.gp],
     ["广告费",total.days.size?yuan(total.ad):"—",mixed?"含混投 "+yuan(mixed):"按报表覆盖日期计算"],
     ["广告后利润",profitText(summary),unlinked?"有店铺缺订单数据":"已结算毛利减广告费",net(total)],
     ["广告后利润率",pct(margin(net(total),total.base)),"按已结算营业额计算",net(total)]
@@ -5656,7 +5660,7 @@ function OrderSummary() {
         <input type="date" aria-label="截止日期" value={toDate} min={fromDate||undefined} onChange={e=>setToDate(e.target.value)}/>
         <button onClick={reset}>重置</button>
       </div>
-      {info&&<div className="tools">按下单日统计，退款追溯原单，可售退回按订单页计算。周广告费按天均摊，重叠日期优先使用新版。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，缺广告数据时显示 —。点击表头可排序。</div>}
+      {info&&<div className="tools">按下单日统计，退款追溯原单，可售退回按订单页计算。退款件数与实物回仓分开，部分退款缺含税拆分时不计入已知营业额及毛利率。广告优先日报，周报按覆盖天数暂估。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，缺广告数据时利润待核。点击表头可排序。</div>}
     </section>
     {err?<section className="loss">数据读取失败　{err}</section>:!loaded?<section>正在读取订单和广告…</section>:<>
       <div className="totals">{kpis.map(([label,value,hint,n])=><div className="tile" key={label}><div className="label"><i className="dot"/>{label}</div><strong className={n<0?"loss":""}>{value}</strong><small>{hint}</small></div>)}</div>
@@ -5664,7 +5668,7 @@ function OrderSummary() {
         {(incomplete>0||total.pending>0||unlinked>0||ads.limited&&plat!=="amazon"&&plat!=="manomano"||Object.entries(ads.latest).some(([p,d])=>(!plat||plat===p)&&toDate>d))&&
         <div className="status">{[
           ...Object.entries(ads.latest).filter(([p,d])=>(!plat||plat===p)&&toDate>d).map(([p,d])=>(PLATFORM_LABEL[p]||p)+" 广告未覆盖至所选截止日"),
-          incomplete>0&&incomplete+" 项下单日广告记录不全",total.pending>0&&total.pending+" 行订单待结算",
+          incomplete>0&&incomplete+" 项订单或广告覆盖待核",total.pending>0&&total.pending+" 行订单待结算",
           unlinked>0&&yuan(unlinked)+" 广告缺店铺订单数据，暂不显示合计利润",
           ads.limited&&(!plat||plat==="cdiscount")&&"CD 未读取到历史活动明细"
         ].filter(Boolean).join("　·　")}　* 利润仅供参考</div>}
@@ -5678,8 +5682,8 @@ function OrderSummary() {
         <div className="scroll"><table><thead><tr>{columns.map(([k,l])=><th key={k} aria-sort={sortKey===k?(sortAsc?"ascending":"descending"):"none"}><button onClick={()=>{setSortKey(k);setSortAsc(k===sortKey?!sortAsc:k==="name")}}>{l}{sortKey===k?(sortAsc?" ↑":" ↓"):""}</button></th>)}</tr></thead>
         <tbody>{[summary,...list].map(x=><tr key={x.key||"sum"} className={x===summary?"sum":""}>
           <td title={x.note}>{x===summary?"筛选合计":<><b style={{color:"#00796e"}}>{x.name}</b><small>{x.sku} · {x.store}{x.noStore?" · 缺订单源":x.mixed?" · 混投":""}{x.pending?" · 待结算":""}</small></>}</td>
-          <td>{x.sales}</td><td>{x.returns}</td><td>{pct(retRate(x.returns,x.sales))}</td><td>{yuan(x.revenue)}</td>
-          <td className={x.gp<0?"loss":""}>{grossText(x)}</td><td className={x.gp<0?"loss":""}>{pct(margin(x.gp,x.base))}</td>
+          <td>{x.unknownQty?"待核":x.sales}</td><td>{x.unknownQty?"待核":x.returns}</td><td>{x.unknownQty?"—":pct(retRate(x.returns,x.sales))}</td><td>{yuan(x.revenue)}</td>
+          <td className={x.gp<0?"loss":""}>{grossText(x)}</td><td className={x.gp<0?"loss":""}>{pct(margin(x.review?null:x.gp,x.base))}</td>
           <td title={x.note}>{x.days.size?yuan(x.ad):"—"}</td><td className={net(x)<0?"loss":""}><b>{profitText(x)}</b></td>
           <td className={net(x)<0?"loss":""}>{pct(margin(net(x),x.base))}</td>
         </tr>)}</tbody></table></div>}
@@ -5811,6 +5815,7 @@ function OrderRecords() {
   //   「佣金 15%、没扣券/环保金」时代的旧值，读了会把早就该改的数再显示一遍 (KK 2026-12-11)
   const gpOf = (r) => {
     if (isAmz(r)) return amzGpOf(r);   // 亚马逊走新口径，取不到留空
+    if (refundInfo(r).partial) return null;
     if (isMano(r)) return orderProfit(r,rowRate(r),delivery(r));
     if (!nullNum(r.gross_profit)) return Number(r.gross_profit);
     return null;
@@ -5977,7 +5982,7 @@ function OrderRecords() {
     URL.revokeObjectURL(a.href);
   };
   // 有退款的行：整行红底 + 左侧红条凸显（KK 2026-11-25）
-  const isRefund = (r) => String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
+  const isRefund = r => refundInfo(r).refunded;
   // CD 行判定（订单表里按行区分平台，取 value_bucket 归零只对 CD 生效）— KK 2026-12-12
   const isCdRow = (r) => (r.platform || "amazon") === "cdiscount";
   // 拒收单独细分出来（KK 2026-11-26）：拒收 = 只损运费，用琥珀色与「卖家退款全损」的红区分
@@ -6022,8 +6027,8 @@ function OrderRecords() {
     if (r.refund_date) head.push("入账 " + r.refund_date);
     // 亚马逊：钱走财务退款事件、可售性走 FBA 退货报告的 detailed-disposition（自动初判，可人工改）
     if (isAmz(r)) {
-      const rq = nullNum(r.refund_qty) ? Number(r.qty || 1) : Number(r.refund_qty);
-      const rule0 = !refShipped(r)
+      const rq = refundInfo(r).units??"待核";
+      const rule0 = r.refund_shipped===false
         ? `只退款未退货：货没退回，按 ${rq} 件全损计（退款 + 到仓价）`
         : r.refund_saleable === true
           ? `可售：货退回可再售，只损退款差额，货值冲回（${rq} 件不计成本）`
@@ -6031,7 +6036,7 @@ function OrderRecords() {
             ? `不可售：按 ${rq} 件计货值损失（到仓价×${rq}）+ 未退的 FBA配送费`
             : `待核实：货已出仓、可售性未定，暂按 ${rq} 件计损`;
       const rule = hasReimb(r)
-        ? `已赔付 ${eur(reimbOf(r))}（${REIMB_TYPE[r.reimb_type] || r.reimb_type || "亚马逊赔偿"}${r.reimb_date ? " · " + r.reimb_date : ""}）：货值按全损计，赔付已冲减损失`
+        ? `已赔付 ${eur(reimbOf(r))}（${REIMB_TYPE[r.reimb_type] || r.reimb_type || "亚马逊赔偿"}${r.reimb_date ? " · " + r.reimb_date : ""}）：赔付净额已计入毛利一次`
         : rule0;
       return `${head.join(" · ")} · ${rule}`;
     }
@@ -6132,24 +6137,13 @@ function OrderRecords() {
   // 到手合计：亚马逊走扣款链 amzNetEurOf（库 net_revenue 空），CD/Mano 走 netEurOf
   const netEurSum = view.reduce((s, r) => isRefund(r) ? s
     : s + (isAmz(r) ? Number(amzNetEurOf(r) || 0) : netEurOf(r)), 0);
-  // 汇率反推：只取「非退款 + net_revenue 与 converted 都有值」的行成对计算
-  // （旧写法把亚马逊的 converted 算进分子，但亚马逊没有 net_revenue，导致汇率被拉高、营业额虚增）— KK 2026-12-07
-  const fxPairRows = view.filter(r => !isRefund(r) && Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0);
-  const fxAvg = fxPairRows.length
-    ? fxPairRows.reduce((a, r) => a + Number(r.converted || 0), 0) / fxPairRows.reduce((a, r) => a + Number(r.net_revenue || 0), 0)
-    : 7.2;
-  // 营业额只算正常销售单：退款单售价已全额退回，放进分母会把毛利率压低 (KK 2026-11-26)
-  // 逐行乘该行自己的实际汇率，保证「合计 = 各行之和」（用平均汇率相乘时，合计与行永远对不上）— KK 2026-12-07
-  const rowFx = (r) => isAmz(r) ? amzRateOf(r)
-    : (Number(r.net_revenue || 0) > 0 && Number(r.converted || 0) > 0)
-      ? Number(r.converted) / Number(r.net_revenue) : fxAvg;
-  // 亚马逊分母固定「售价 × 该行汇率快照」，CD/Mano 沿用逐行实际汇率
+  const rowFx = r => isAmz(r)?amzRateOf(r):isCdRow(r)&&+r.net_revenue>0&&+r.converted>0?+r.converted/+r.net_revenue:rowRate(r);
   const ttcCny = view.reduce((s, r) => isRefund(r) ? s : s + Number(r.revenue_ttc || 0) * rowFx(r), 0);
   // 毛利率分母 KK 2026-12-15：FBA 费没出的亚马逊行毛利不统计，其营业额也要从分母剔除，
   // 否则分子少、分母多 → 毛利率被摊薄；顶部「营业额」仍按全量显示，只有毛利率用这个同口径分母。
-  const gmCny = view.reduce((s, r) => (isRefund(r) || (isAmz(r) && amzFbaFeeOf(r) === null))
+  const gmCny = view.reduce((s, r) => (isRefund(r) || gpOf(r) === null)
     ? s : s + Number(r.revenue_ttc || 0) * rowFx(r), 0);
-  const gmPct = (gpRowCnt > 0 && gmCny > 0) ? gpSum / gmCny : null;
+  const gmPct = view.some(r=>refundInfo(r).partial)?null:(gpRowCnt > 0 && gmCny > 0) ? gpSum / gmCny : null;
   // 到仓价合计 = 单价 × 数量，只算没退款的行（退款行的货值已体现在退款损失里，重复加会虚增成本）
   const costSum = view.reduce((s, r) => (isRefund(r) ? s : s + Number(r.landed_cost || 0) * Number(r.qty || 1)), 0);
   // 退款费用条只有亚马逊视图才有
@@ -6222,7 +6216,7 @@ function OrderRecords() {
             );
           })()}
           <span title="客户实付含税售价 × 各行汇率快照之和；亚马逊分母固定为售价口径" style={{ fontSize: 12, color: C.ink, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${C.line}` }}>
-            营业额 {money(ttcCny)}
+            已知营业额 {money(ttcCny)}{view.some(r=>refundInfo(r).partial)?" · 部分退款金额待核":""}
           </span>
           <span title="亚马逊：FBA 配送费未回写的行毛利留空、不统计；已齐的按 (到手−退款)×汇率 − 到仓价×数量×汇率；CD/Mano：沿用原口径" style={{ fontSize: 12, color: gpSum < 0 ? C.ref : C.brand, fontWeight: 700, padding: "3px 12px", borderRadius: 6, background: C.panel2, border: `1px solid ${gpSum < 0 ? C.ref : C.line}` }}>
             毛利 {gpRowCnt > 0 ? money(gpSum) : "—"}
@@ -6310,18 +6304,15 @@ function OrderRecords() {
                 if (c.k === "product") return <div key={c.k} style={{ color: C.faint, fontWeight: 500, ...bd }}>{nSkus} 个 SKU</div>;
                 // 数量是件数，不是钱 —— 走 OC_SUM 会被 money() 包成 ¥656.00 撑爆列宽 (KK 2026-11-26 修)
                 if (c.k === "qty") {
-                  const qs = Math.round(sumOK("qty"));
+                  const qs = view.some(r=>refundInfo(r).units==null)?"待核":view.reduce((n,r)=>n+Number(r.qty??1)-refundInfo(r).units,0);
                   return <div key={c.k} title={`已售 ${qs} 件（不含退款/取消的件数）`} style={{ textAlign: "right", color: C.ink, ...bd }}>{qs}</div>;
                 }
                 if (c.k === "gross_margin") return <div key={c.k} title="毛利率 = 毛利总额 ÷ 营业额总额" style={{ textAlign: "right", color: (gmPct !== null && gmPct < 0) ? C.ref : C.ink, ...bd }}>{gmPct === null ? "—" : (gmPct * 100).toFixed(2) + "%"}</div>;
                 if (c.k === "refund") {
                   const refRows = view.filter(isRefund);
-                  const refAmt = refRows.reduce((a, r) => a + Number(r.refund_amt || 0), 0);
-                  const refLoss = refRows.reduce((a, r) => a + Number(r.refund_loss || 0), 0);
-                  const nRefuse = refRows.filter(isRefused).length;
-                  const nSeller = refRows.length - nRefuse;
+                  const refAmt = refRows.reduce((a, r) => a + Math.abs(Number(r.refund_amt || 0)), 0);
                   // 格子只显示退款单数，金额/净损失放 tooltip — KK 2026-12-02
-                  return <div key={c.k} title={`${refRows.length} 单退款（卖家退款 ${nSeller} 全损 / 拒收 ${nRefuse} 只损运费）· 客户退款合计 ${eur(refAmt)} · 净损失 ${money(refLoss)}`}
+                  return <div key={c.k} title={`退款记录 ${refRows.length} 行 · 退款金额 ${eur(refAmt)} · 退款及赔付已在订单毛利中核算`}
                     style={{ textAlign: "right", color: refRows.length ? C.ref : C.faint, ...bd }}>{refRows.length ? refRows.length + " 单" : "—"}</div>;
                 }
                 if (c.k === "refund_saleable") {
@@ -11112,6 +11103,7 @@ function StoreMonthly() {
   const [costRows, setCostRows] = useState([]);     // 手工录入 (当月)
   const [officeRows, setOfficeRows] = useState([]); // 办公室费用明细 (当月, 取合计填入「其他」行)
   const [otherRows, setOtherRows] = useState([]);   // 店铺其他费用明细 (当月, 按店汇总填入「店铺其他费用」行)
+  const [monthIssue,setMonthIssue]=useState(true);
   const [cdOrders, setCdOrders] = useState([]);     // CD 订单侧当月汇总源数据 (仅 cdiscount 平台加载)
   const [hrLabor, setHrLabor] = useState(null);     // 「人工」= 人力系统当月总人力成本 (直接取数, 锁定不可手填) — KK 2026-09-27
   const [loaded, setLoaded] = useState(false);
@@ -11131,7 +11123,7 @@ function StoreMonthly() {
     const data=[];
     for(let offset=0;;offset+=1000) {
       const page=await supabase.from("order_records")
-        .select("store,qty,landed_cost,net_revenue,commission_amt,revenue_ht,promo_amt,eco_tax,refund,refund_amt,refund_shipped,refund_saleable,refund_reason,pnl_exclude")
+        .select("store,qty,landed_cost,net_revenue,commission_amt,revenue_ht,promo_amt,eco_tax,refund,refund_amt,refund_qty,refund_shipped,refund_saleable,refund_reason,pnl_exclude")
         .eq("platform","manomano").gte("order_date",start).lt("order_date",end)
         .order("id").range(offset,offset+999);
       if(page.error) return page;
@@ -11184,6 +11176,7 @@ function StoreMonthly() {
       return sc ? qq.in("store", withShared ? [...sc, SHARE_STORE] : sc) : qq;
     };
     const request=++loadToken.current;
+    setMonthIssue(true);
     Promise.all([
       scoped(supabase.from("opsfee_monthly").select("*").eq("month", month)),
       scoped(supabase.from("store_monthly_costs").select("*").eq("month", month), true),
@@ -11193,15 +11186,20 @@ function StoreMonthly() {
         : Promise.resolve({ data: [], error: null }),
       scoped(supabase.from("store_other_expense").select("store, amount").gte("exp_date", offStart).lt("exp_date", offEnd)),
       // CD 平台额外取订单侧当月数据：贡献毛利(¥) + 已在毛利里扣过的平台费(€) — KK 2026-11-30
-      mano ? getManoOrders(offStart,offEnd) : isCD
-        ? supabase.from("order_records")
-            .select("order_date,store,gross_profit,commission_amt,fbc_fee,service_fee,eco_tax,refund_amt,value_bucket,refund,refund_saleable,refund_reason,landed_cost,qty")
-            .eq("platform", "cdiscount")
-            .gte("order_date", offStart).lt("order_date", offEnd)
-        : Promise.resolve({ data: [], error: null }),
+      mano ? getManoOrders(offStart,offEnd) : (async()=>{
+        const rows=[];
+        for(let i=0;;i+=1000){
+          const {data,error}=await scoped(supabase.from("order_records").select("id,order_no,order_date,store,platform,pnl_exclude,gross_profit,commission_amt,fbc_fee,service_fee,eco_tax,refund_amt,value_bucket,refund,refund_saleable,refund_shipped,refund_reason,landed_cost,qty,region,fx_snapshot,revenue_ttc,vat_amount,vat_withheld,digital_fee,shipping_fee,shipping_tax,promo_amt,shipping_chargeback,refund_commission,commission_refund,digital_fee_refund,refund_qty,reimb_amt"))
+            .gte("order_date",offStart).lt("order_date",offEnd).order("id").range(i,i+999);
+          if(error) return {error};
+          rows.push(...data.filter(r=>!r.pnl_exclude&&(isCD||!r.order_no||/^\d/.test(r.order_no))));
+          if(data.length<1000)return {data:rows};
+        }
+      })(),
     ]).then(([a, b, c, d, e]) => {
       if (a.error) alert("读取运维费用失败: " + a.error.message);
       if(request!==loadToken.current) return;
+      setMonthIssue(Boolean(a.error||b.error||c.error||d.error||e.error));
       setManoError(mano ? (a.error || b.error || d.error || e.error)?.message || "" : "");
       if (b.error) alert("读取手工录入失败(请先建表 store_monthly_costs): " + b.error.message);
       if (c.error) console.warn("读取办公室费用明细失败(请跑 sql/create_office_expense.sql): " + c.error.message);
@@ -11285,7 +11283,7 @@ function StoreMonthly() {
   const cdStoreContribution = (store) => cdRowsOf(store).reduce((s, r) => {
     // 订单只加载「当月」→ 直接乘本月汇率 rate（与运维费用同一口径），不再逐行查 fx_rates
     // （上一版这里写了 rateOf(r) 但本组件没有这个函数，导致月度核算页整页报错，KK 2026-12-12 修）
-    if (String(r.refund) === "是") {
+    if (refundInfo(r).refunded) {
       const keep = r.refund_saleable === true || r.refund_reason === "shipping-refused";
       return s - (keep ? 0 : Number(r.landed_cost || 0) * Number(r.qty || 1));
     }
@@ -11326,11 +11324,18 @@ function StoreMonthly() {
   // 三家共享「场地」= 可手填; 没单独录过的月份按默认 ¥3,800 计 (历史月份金额因此一分不变) — KK 2026-09-27 放开
   const siteShared = () => { const v = manVal(SHARE_STORE, "场地"); return v === null ? SHARED_SITE_FEE : Number(v); };
   // 三家共享组的合计净利润 = 三家店铺利润合计 − 共享人工 − 共享场地 − 当月办公室费用明细合计 (自动汇总)
-  const shareIncomeEntered = () => SHARE_GROUP.some(st => incomeEntered(st));
+  const shareIncomeEntered = () => SHARE_GROUP.every(st => incomeEntered(st));
+  const orderMath=amazonOrderMath(()=>rate||7.2);
+  const comparison=store=>{
+    const rows=cdRowsOf(store);
+    const values=rows.map(r=>isCD?(refundInfo(r).partial?null:r.gross_profit):orderMath.amzGpOf(r)).filter(v=>v!=null);
+    return store+" 下单日已知毛利 "+(values.length?"¥"+values.reduce((a,b)=>a+Number(b),0).toFixed(2):"待核")+"（"+values.length+"/"+rows.length+" 行）";
+  };
   const shareGroupProfit = () => SHARE_GROUP.reduce((s, st) => s + shopProfit(st), 0)
     - laborShared() - siteShared()
     - officeTotal;
-  const incomeEntered = (store) => (mano ? !manoError && manoResult(store).after !== null : isCD ? cdHasOrders(store) : manVal(store, "收入") !== null);
+  const incomeEntered = (store) => !monthIssue && opsRows.some(r=>r.store===store&&r.amount!=null&&/广告/.test(r.category)) &&
+    !(isCD&&cdRowsOf(store).some(r=>refundInfo(r).partial||r.landed_cost==null||(!refundInfo(r).refunded&&r.value_bucket==null))) && (mano ? !manoError && manoResult(store).after !== null : isCD ? cdHasOrders(store) : manVal(store, "收入") !== null);
 
   // —— 录入: 同店铺运维费用 (缓存 → 确认提交 → 密码 → 入库) ——
   const setDraft = (store, item, v) => setDrafts(p => ({ ...p, [`${store}|${item}`]: v }));
@@ -11403,9 +11408,9 @@ function StoreMonthly() {
           </div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>
             {mano ? <>{manoError ? "读取失败，暂停核算："+manoError : "单位 ¥ · 配送前毛利 − 实付配送费 − 其他运维费用 − 店铺其他费用。请在店铺运维费用 → 配送履约费录入实付欧元，确认无费用请填 0。"}</> : isCD ? (
-              <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>二段直减</b>：订单预计毛利 − 店铺运维费用 − 店铺其他费用 = 店铺利润{canSeeSensitive ? "；净利润 = 店铺利润 − 人工 − 场地" : ""} · {month.slice(0, 7)} 订单 {cdOrders.length} 单</>
+              <>每月独立一张 · 单位：人民币 ¥ · <b style={{ color: C.ink }}>二段直减</b>：订单取值减货值 − 整月账单 − 店铺其他费用 = 店铺利润{canSeeSensitive ? "；净利润 = 店铺利润 − 人工 − 场地" : ""} · {month.slice(0, 7)} 订单 {cdOrders.length} 行 · {STORES.map(comparison).join(" / ")}</>
             ) : (
-              <>每月独立一张 · 单位：人民币 ¥ · 店铺利润 = 收入−各项成本−店铺其他费用{canSeeSensitive ? ` · 净利润 = 店铺利润−人工−场地−办公室费用明细 · ${month.slice(0, 7)} 办公室费用明细汇总 ¥${officeTotal.toFixed(2)} ${officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}` : ""}</>
+              <>每月独立一张 · 单位：人民币 ¥ · {STORES.map(comparison).join(" / ")} · 下单月追溯退款和赔付，仅供对照。店铺利润 = 手录结算收入−各项成本−店铺其他费用{canSeeSensitive ? ` · 净利润 = 店铺利润−人工−场地−办公室费用明细 · ${month.slice(0, 7)} 办公室费用明细汇总 ¥${officeTotal.toFixed(2)} ${officeRows.length ? `(${officeRows.length} 条)` : "(尚无明细)"}` : ""}</>
             )}
           </div>
         </div>
@@ -11496,7 +11501,7 @@ function StoreMonthly() {
                         const v = shareGroupProfit();
                         return (
                           <div key="merged" style={{ ...style, ...td, padding: "12px 10px", fontWeight: 700, background: "rgba(77,182,164,.10)", color: blank ? C.faint : (v >= 0 ? C.brand : "#b8433a") }}>
-                            {blank ? "—" : v.toFixed(2)}
+                            {blank ? "待核" : "暂估 "+v.toFixed(2)}
                           </div>
                         );
                       }
@@ -11565,13 +11570,13 @@ function StoreMonthly() {
                     }
                     // ① CD 取值栏 − 到仓成本（订单侧自动，只读）— KK 2026-12-12
                     if (row.type === "gp") {
-                      const ok = cdHasOrders(st);
+                      const ok = cdHasOrders(st)&&!cdRowsOf(st).some(r=>refundInfo(r).partial);
                       const v = cdStoreContribution(st);
                       const n = cdRowsOf(st).length;
                       return (
                         <div key={st} style={{ ...td, padding: "10px 10px", fontWeight: 700, color: !ok ? C.faint : (v >= 0 ? C.ink : "#b8433a") }}
                           title="= Σ(取值栏 × 当月汇率 − 到仓价)；退款行取值栏不计（收入已冲销），只扣货损，标了「可售」或拒收则为 0。取值栏 = 总价 − VAT − 环保金 − 处理费，故意不扣佣金与 FBC（它们在下面②的账单里整块扣，这里再扣就重复）">
-                          {ok ? v.toFixed(2) : "—"}
+                          {ok ? "暂估 "+v.toFixed(2) : "待核"}
                           {ok && <div style={{ fontSize: 10, fontWeight: 500, color: C.sub, marginTop: 2 }}>{n} 单 · 取值栏−到仓</div>}
                         </div>
                       );
@@ -11611,7 +11616,7 @@ function StoreMonthly() {
                     if (isCalc || isNet) {
                       const ok = incomeEntered(st);
                       const v = isNet ? netOf(st) : shopProfit(st);
-                      return <div key={st} style={{ ...td, padding: "12px 10px", fontWeight: 700, color: !ok ? C.faint : (v >= 0 ? C.ink : "#b8433a") }}>{ok ? v.toFixed(2) : "—"}</div>;
+                      return <div key={st} style={{ ...td, padding: "12px 10px", fontWeight: 700, color: !ok ? C.faint : (v >= 0 ? C.ink : "#b8433a") }}>{ok ? "暂估 "+v.toFixed(2) : "待核"}</div>;
                     }
                     const v = manVal(st, row.k);
                     // 场地已放开: 走下面的通用输入框, 按店各填 (KK 2026-09-27)

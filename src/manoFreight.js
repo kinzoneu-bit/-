@@ -1,7 +1,8 @@
+import {refundInfo} from "./itemProfit.js";
 export const FREIGHT = "配送履约费";
 const missing = v => v == null || v === "";
 const round = n => Number(n.toFixed(2));
-const refunded = r => r.refund === "是" || !!Number(r.refund_amt);
+const refunded = r => refundInfo(r).refunded;
 export const commission = r => missing(r.commission_amt)
   ? round(Number(r.revenue_ht || 0) * .2) : Number(r.commission_amt);
 
@@ -39,6 +40,7 @@ export function estimateOrders(rows, rates) {
 
 export function contribution(r,rate) {
   if (r.pnl_exclude) return 0;
+  if(refundInfo(r).partial) return null;
   const refund = refunded(r);
   if (refund && (r.refund_shipped === false || r.refund_saleable === true || r.refund_reason === "shipping-refused")) return 0;
   if (missing(r.landed_cost) || (!refund && missing(r.revenue_ht) && missing(r.net_revenue))) return null;

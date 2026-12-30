@@ -38,3 +38,39 @@ test('product search covers names, raw SKU, compact model, ASIN and shop scope',
  assert.equal(matchesProduct({...x,key:'amazon|另一店|SKU'},'asin',idx),false);
  assert.equal(matchesProduct(x,'E11',idx),false);
 });
+
+import {refundInfo,netProfit} from './itemProfit.js';
+test('audit: ten refund lines retain 14 units without inventing TTC',()=>{
+ const rows=[3,2,2,3,2,2,2,2,3,3].map((qty,i)=>({...order,qty,refund_qty:1,
+   refund_amt:[11.98,18.21,16.32,7.91,18.33,16.32,13.33,23.52,11.98,7.91][i],
+   refund_saleable:![4,6,9].includes(i)}));
+ const [x]=Object.values(summarize(rows,run(),'','','','',{}));
+ assert.deepEqual([x.sales,x.returns,x.restored,x.revenue,netProfit(x)],[14,10,7,0,null]);
+ assert.equal(refundInfo({...rows[0],refund_shipped:false}).restored,0);
+ assert.equal(refundInfo({...rows[0],refund_qty:null}).units,null);
+ assert.equal(refundInfo({...rows[0],refund_qty:0}).units,0);
+});
+test('Mano daily totals override weekly amounts and campaign splits across months',()=>{
+ const live=[],weekly=[];
+ for(const [start,end,total,days] of [
+   ['2026-11-27','2026-12-07',50.35,[3,4.65,4.5,7.65,6.2,6.5,4.75,2.45,3.4,3.2,4.05]],
+   ['2026-12-07','2026-12-13',22.85,[4.05,3.05,4.55,4.3,2,2.9,2]]]){
+   live.push({platform:'manomano',store:'飞鸟',code:'MNFN-CDZ-5m',period:[start,end],currency:'EUR',costs:{weekly:total}});
+   days.forEach((spend,i)=>{
+     const report_day=new Date(Date.parse(start)+86400000*i).toISOString().slice(0,10);
+     const r={report_day,spend,platform:'mano',currency:'EUR',report_type:'daily',period_start:start,period_end:end};
+     weekly.push(r);
+     if(report_day==='2026-12-07')weekly.push({...r,campaign:'A',spend:3.6},{...r,campaign:'B',spend:.45});
+   });
+ }
+ const {items}=prepareAds({live,weekly,history:[],keys:[]},[],new Map(),9);
+ const sum=prefix=>items.filter(a=>a.date.startsWith(prefix)).reduce((n,a)=>n+a.amount,0).toFixed(2);
+ assert.deepEqual([items.length,sum('2026-11'),sum('2026-12'),sum('')],[17,'19.80','49.35','69.15']);
+});
+test('missing days, unsettled lines and mixed ads suppress profit',()=>{
+ const x={settled:1,days:new Set(['2026-11-27']),gp:100,ad:30};
+ assert.equal(netProfit(x),70);
+ for(const key of ['pending','missing','noStore','mixed'])assert.equal(netProfit({...x,[key]:1}),null);
+ const [row]=Object.values(summarize([order],run(),'','','2026-11-26','2026-11-30',{}));
+ assert.equal(netProfit(row),null);
+});
