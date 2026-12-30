@@ -109,12 +109,23 @@ export function refundInfo(r){
   return {refunded,units,restored,partial:refunded&&(units==null||units<qty)};
 }
 
+// Absence of a sale in the selected rows alone never proves zero orders.
+export function verifiedDays(rows){
+  return new Set(rows.map(r=>[r.platform,r.store,r.business_day].join('|')));
+}
 export function netProfit(x){
-  return !x.settled||x.pending||x.missing||x.mixed||x.noStore||!x.days.size ? null : x.gp-x.ad;
+  return (!x.settled&&!x.zeroVerified)||x.pending||x.missing||x.mixed||x.noStore||!x.days.size ? null : x.gp-x.ad;
 }
 
 export function summarize(view,ads,plat,account,from,to,names){
   const bySku=Object.create(null);
+  const bounds=new Map();
+  function includeDate(shop,date){
+    const span=bounds.get(shop)||[date,date];
+    if(date<span[0])span[0]=date;
+    if(date>span[1])span[1]=date;
+    bounds.set(shop,span);
+  }
   function entry(key,sku,store,name){
     return bySku[key]??={key,sku,store,name:names[sku]||name||sku,sales:0,returns:0,
       revenue:0,base:0,settled:0,gp:0,ad:0,pending:0,days:new Set(),orders:new Set(),sources:new Set()};
@@ -134,15 +145,17 @@ export function summarize(view,ads,plat,account,from,to,names){
     const sales=ref?0:Number(r.revenue_ttc||0)*r.rate;
     x.revenue+=sales;
     x.orders.add(String(r.order_date).slice(0,10));
+    includeDate([r.platform||'amazon',r.store].join('|'),String(r.order_date).slice(0,10));
     if(r.gross_profit==null) x.pending++;
     else { x.gp+=Number(r.gross_profit); x.base+=sales; x.settled++; }
   }
   const unresolved=new Set();
   for(const a of ads.items){
     if((plat&&a.platform!==plat)||(account&&a.store!==account)||(from&&a.date<from)||(to&&a.date>to)) continue;
-    if(!a.cost&&!bySku[a.key]) continue;
+
     const x=entry(a.key,a.sku,a.store,a.label);
     x.ad+=a.cost;
+    includeDate(a.platform+'|'+a.store,a.date);
     x.estimated ||= a.estimated;
     x.incomplete ||= a.incomplete;
     if(a.site) (x.coverage??=new Set()).add(a.date+'|'+a.site);
@@ -154,12 +167,20 @@ export function summarize(view,ads,plat,account,from,to,names){
     x.noStore=!ads.stores.has(a.platform+"|"+a.store);
   }
   for(const x of Object.values(bySku)){
+    if(!x.orders.size && !x.ad){ delete bySku[x.key]; continue; }
     const dates=[...x.days,...x.orders].sort();
-    const start=day(from||dates[0]), end=day(to||dates.at(-1));
-    x.missing=x.incomplete||unresolved.has(x.key.split("|").slice(0,2).join("|"))||x.noStore||x.review||!x.orders.size||x.days.size!==end-start+1||
+
+    const shop=x.key.split("|").slice(0,2).join("|");
+    const range=x.orders.size?dates:bounds.get(shop);
+    const start=day(from||range[0]),end=day(to||range.at(-1));
+    const fullAds=x.days.size===end-start+1;
+    const noOrders=!x.orders.size;
+    x.zeroVerified=!!(noOrders&&x.ad>0&&fullAds&&!x.mixed&&!x.noStore&&!x.incomplete&&!unresolved.has(shop)
+      &&ads.verified&&[...x.days].every(d=>ads.verified.has(shop+'|'+d)));
+    x.missing=x.incomplete||unresolved.has(shop)||x.noStore||x.review||(noOrders&&!x.zeroVerified)||!fullAds||
       [...x.days].some(d=>!x.allSites?.has(d)&&[...(x.sites||[])].some(site=>!x.coverage?.has(d+'|'+site)));
     x.status=netProfit(x)==null?'待核':x.estimated?'暂估':'实算';
-    x.note=[x.store,x.status,'可售冲回 '+(x.restored||0)+' 件',x.review?'营业额待核，暂不计入':null,x.noStore?"该店暂无订单源":null,...x.sources,x.mixed?'混投单列':null,x.pending?x.pending+' 行待结算':null,
+    x.note=[x.store,x.status,x.zeroVerified?"订单已核对，零销量，广告后利润为负广告费":null,'可售冲回 '+(x.restored||0)+' 件',x.review?'营业额待核，暂不计入':null,x.noStore?"该店暂无订单源":null,...x.sources,x.mixed?'混投单列':null,x.pending?x.pending+' 行待结算':null,
       x.missing?'订单或广告覆盖不足':null].filter(Boolean).join(' · ');
   }
   return bySku;

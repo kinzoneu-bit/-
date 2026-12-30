@@ -74,3 +74,24 @@ test('missing days, unsettled lines and mixed ads suppress profit',()=>{
  const [row]=Object.values(summarize([order],run(),'','','2026-11-26','2026-11-30',{}));
  assert.equal(netProfit(row),null);
 });
+import {verifiedDays} from './itemProfit.js';
+test('verified zero orders: negative spend, no inferred profit on incomplete periods',()=>{
+ const ads=run();
+ const x=()=>Object.values(summarize([],ads,'amazon','店','2026-11-27','2026-12-03',{}))[0];
+ assert.equal(netProfit(x()),null);
+ ads.verified=verifiedDays(ads.items.map(a=>({...a,business_day:a.date})));
+ assert.equal(netProfit(x()),-520);
+ assert.equal(x().base,0);
+ ads.verified.delete('amazon|店|2026-12-01');
+ assert.equal(netProfit(x()),null);
+ ads.verified.add('amazon|店|2026-12-01');
+ ads.items[0].mixed=true;
+ assert.equal(netProfit(x()),null);
+});
+test('verified no sales does not overwrite losses on returned orders',()=>{
+ const ads=run();
+ ads.verified=verifiedDays(ads.items.map(a=>({...a,business_day:a.date})));
+ const [x]=Object.values(summarize([{...order,refund_amt:30,refund_qty:1,gross_profit:-24}],ads,'','','2026-11-27','2026-12-03',{}));
+ assert.equal(x.zeroVerified,false);
+ assert.equal(netProfit(x),-544);
+});

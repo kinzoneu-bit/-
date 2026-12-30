@@ -1,4 +1,4 @@
-import {refundInfo,netProfit,prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
+import {verifiedDays,refundInfo,netProfit,prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
 import OperationsPage from './OperationsPage';
 import { manoSku, FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
@@ -5500,7 +5500,7 @@ function OrderSummary() {
       }
     }
     (async () => {
-      const [orRows, ivRows, fxRows, live, history, keys, weekly] = await Promise.all([
+      const [orRows, ivRows, fxRows, live, history, keys, weekly, checks] = await Promise.all([
         fetchAll("order_records", "order_date,order_no,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht,commission_amt,promo_amt,eco_tax,landed_cost,refund_shipped,refund_saleable,refund_reason,ext_ref,region,fx_snapshot,vat_amount,vat_withheld,digital_fee,service_fee,shipping_fee,shipping_tax,shipping_chargeback,refund_commission,commission_refund,digital_fee_refund,refund_qty,reimb_amt"),
         fetchAll("inventory", "sku,product_name,platform,fbc_fee_std,asin,store"),
         supabase.from("fx_rates").select("month,rate").throwOnError(),
@@ -5508,6 +5508,7 @@ function OrderSummary() {
         readPages("item_profit_history", "*", ["store","asin","week_start"]),
         fetchAll("product_keys","platform,sku,asin"),
         fetchAll("ad_weekly_history","platform,report_type,report_day,campaign,period_start,period_end,currency,spend"),
+        readPages("item_order_coverage","platform,store,business_day",["platform","store","business_day"]).catch(()=>null),
       ]);
       const rates = new Map((fxRows.data || []).map(r=>[String(r.month).slice(0,7), Number(r.rate)]));
       const fees = estimateOrders(orRows,priceMap(ivRows));
@@ -5524,6 +5525,8 @@ function OrderSummary() {
       }
       if (!alive) return;
       const ads=prepareAds({live,history,keys,weekly},orRows,rates,AMZ_GBP_CNY);
+      ads.verified=verifiedDays(checks||[]);
+      ads.checksFailed=!checks;
       ads.lookup=productIndex(orRows,ivRows,keys,history,ads.items);
       setAds(ads);
       const m = {};
@@ -5585,6 +5588,7 @@ function OrderSummary() {
   const total = list.reduce((t, x) => ({ sales: t.sales + x.sales, returns: t.returns + x.returns,
     revenue: t.revenue + x.revenue, gp: t.gp + x.gp, ad: t.ad + x.ad }), { sales: 0, returns: 0, revenue: 0, gp: 0, ad: 0 });
   total.pending=list.reduce((n,x)=>n+x.pending,0);
+  total.zeroVerified=list.length>0&&list.every(x=>x.zeroVerified);
   total.settled=list.reduce((n,x)=>n+x.settled,0);
   total.base=list.reduce((n,x)=>n+x.base,0);
   const unlinked=list.filter(x=>x.noStore).reduce((n,x)=>n+x.ad,0);
@@ -5613,7 +5617,7 @@ function OrderSummary() {
   const reset=()=>{setQuery("");setPlat("");setAccount("");setFromDate("");setToDate("");setSortKey("sales");setSortAsc(false)};
   const columns=[["name","商品 / SKU"],["sales","销量"],["returns","退款件数"],["retRate","退款率"],["revenue","已知营业额"],["gp","毛利"],["gm","毛利率"],["ad","广告费"],["net","广告后利润"],["npm","广告后利润率"]];
   const profitText=x=>net(x)==null?"待核":(x.estimated?"暂估 ":"实算 ")+yuan(net(x));
-  const grossText=x=>!x.settled?"待核":(x.pending?"小计 ":x.estimated?"暂估 ":"")+yuan(x.gp);
+  const grossText=x=>x.zeroVerified?yuan(0):!x.settled?"待核":(x.pending?"小计 ":x.estimated?"暂估 ":"")+yuan(x.gp);
   total.missing=incomplete>0||list.some(x=>net(x)==null);
   total.review=list.some(x=>x.review);
   total.unknownQty=list.some(x=>x.unknownQty);
@@ -5660,11 +5664,12 @@ function OrderSummary() {
         <input type="date" aria-label="截止日期" value={toDate} min={fromDate||undefined} onChange={e=>setToDate(e.target.value)}/>
         <button onClick={reset}>重置</button>
       </div>
-      {info&&<div className="tools">按下单日统计，退款追溯原单，可售退回按订单页计算。退款件数与实物回仓分开，部分退款缺含税拆分时不计入已知营业额及毛利率。广告优先日报，周报按覆盖天数暂估。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，缺广告数据时利润待核。点击表头可排序。</div>}
+      {info&&<div className="tools">按下单日统计，退款追溯原单，可售退回按订单页计算。退款件数与实物回仓分开，部分退款缺含税拆分时不计入已知营业额及毛利率。核对期内无订单且广告完整可归属时，广告后利润为负广告费，利润率不计算。广告优先日报，周报按覆盖天数暂估。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，缺广告数据时利润待核。点击表头可排序。</div>}
     </section>
     {err?<section className="loss">数据读取失败　{err}</section>:!loaded?<section>正在读取订单和广告…</section>:<>
       <div className="totals">{kpis.map(([label,value,hint,n])=><div className="tile" key={label}><div className="label"><i className="dot"/>{label}</div><strong className={n<0?"loss":""}>{value}</strong><small>{hint}</small></div>)}</div>
       <section>
+        {ads.checksFailed&&<div className="status">暂时无法核对订单完整性，零销量广告利润待核。</div>}
         {(incomplete>0||total.pending>0||unlinked>0||ads.limited&&plat!=="amazon"&&plat!=="manomano"||Object.entries(ads.latest).some(([p,d])=>(!plat||plat===p)&&toDate>d))&&
         <div className="status">{[
           ...Object.entries(ads.latest).filter(([p,d])=>(!plat||plat===p)&&toDate>d).map(([p,d])=>(PLATFORM_LABEL[p]||p)+" 广告未覆盖至所选截止日"),
@@ -5681,7 +5686,7 @@ function OrderSummary() {
         {!list.length?<div style={{textAlign:"center",padding:32}}>没有匹配的商品　<button onClick={reset}>清除筛选</button></div>:
         <div className="scroll"><table><thead><tr>{columns.map(([k,l])=><th key={k} aria-sort={sortKey===k?(sortAsc?"ascending":"descending"):"none"}><button onClick={()=>{setSortKey(k);setSortAsc(k===sortKey?!sortAsc:k==="name")}}>{l}{sortKey===k?(sortAsc?" ↑":" ↓"):""}</button></th>)}</tr></thead>
         <tbody>{[summary,...list].map(x=><tr key={x.key||"sum"} className={x===summary?"sum":""}>
-          <td title={x.note}>{x===summary?"筛选合计":<><b style={{color:"#00796e"}}>{x.name}</b><small>{x.sku} · {x.store}{x.noStore?" · 缺订单源":x.mixed?" · 混投":""}{x.pending?" · 待结算":""}</small></>}</td>
+          <td title={x.note}>{x===summary?"筛选合计":<><b style={{color:"#00796e"}}>{x.name}</b><small>{x.sku} · {x.store}{x.zeroVerified?" · 零销量已核":""}{x.noStore?" · 缺订单源":x.mixed?" · 混投":""}{x.pending?" · 待结算":""}</small></>}</td>
           <td>{x.unknownQty?"待核":x.sales}</td><td>{x.unknownQty?"待核":x.returns}</td><td>{x.unknownQty?"—":pct(retRate(x.returns,x.sales))}</td><td>{yuan(x.revenue)}</td>
           <td className={x.gp<0?"loss":""}>{grossText(x)}</td><td className={x.gp<0?"loss":""}>{pct(margin(x.review?null:x.gp,x.base))}</td>
           <td title={x.note}>{x.days.size?yuan(x.ad):"—"}</td><td className={net(x)<0?"loss":""}><b>{profitText(x)}</b></td>
