@@ -1,4 +1,4 @@
-import {prepareAds,summarize} from "./itemProfit.js";
+import {prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
 import OperationsPage from './OperationsPage';
 import { manoSku, FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
@@ -5506,7 +5506,7 @@ function OrderSummary() {
     (async () => {
       const [orRows, ivRows, fxRows, live, history, keys, weekly] = await Promise.all([
         fetchAll("order_records", "order_date,order_no,store,platform,plat_sku,sku,product,qty,refund,refund_amt,refund_date,revenue_ttc,converted,net_revenue,gross_profit,pnl_exclude,revenue_ht,commission_amt,promo_amt,eco_tax,landed_cost,refund_shipped,refund_saleable,refund_reason,ext_ref,region,fx_snapshot,vat_amount,vat_withheld,digital_fee,service_fee,shipping_fee,shipping_tax,shipping_chargeback,refund_commission,commission_refund,digital_fee_refund,refund_qty,reimb_amt"),
-        fetchAll("inventory", "sku,product_name,platform,fbc_fee_std"),
+        fetchAll("inventory", "sku,product_name,platform,fbc_fee_std,asin,store"),
         supabase.from("fx_rates").select("month,rate").throwOnError(),
         readPages("item_profit_ads", "*", ["pid","period"]),
         readPages("item_profit_history", "*", ["store","asin","week_start"]),
@@ -5523,7 +5523,9 @@ function OrderSummary() {
         if(r.platform==="manomano") r.gross_profit=orderProfit(r,rowRate(r),fees.get(r)||0);
       }
       if (!alive) return;
-      setAds(prepareAds({live,history,keys,weekly},orRows,rates,AMZ_GBP_CNY));
+      const ads=prepareAds({live,history,keys,weekly},orRows,rates,AMZ_GBP_CNY);
+      ads.lookup=productIndex(orRows,ivRows,keys,history,ads.items);
+      setAds(ads);
       const m = {};
       ivRows.forEach(r => { if (r.sku && r.product_name) m[r.sku] = r.product_name; });
       setCnMap(m); setRows(orRows); setLoaded(true);
@@ -5531,10 +5533,8 @@ function OrderSummary() {
     return () => { alive = false; };
   }, []);
 
-  const accounts = PLAT_ACCOUNTS[plat] || [];
-  const selStyle = (on, w) => ({ width: w, padding: "5px 9px", background: C.bg, border: `1px solid ${on ? C.brand : C.line}`,
-    borderRadius: 6, color: on ? C.ink : C.sub, fontSize: 12, fontWeight: on ? 700 : 400,
-    fontFamily: "inherit", colorScheme: "dark", outline: "none" });
+  const [query,setQuery]=useState("");
+  const accounts=plat?PLAT_ACCOUNTS[plat]||[]:[...new Set(Object.values(PLAT_ACCOUNTS).flat())];
   const isRef = (r) => String(r.refund || "") === "是" || Number(r.refund_amt || 0) !== 0;
   const period = fromDate || toDate ? `${fromDate || "不限"} ~ ${toDate || "不限"}` : "全部日期";
   const scope = `${PLATFORM_LABEL[plat] || "全部平台"} / ${account || "全部账号"} / ${period}`;
@@ -5572,7 +5572,7 @@ function OrderSummary() {
       default: return x.sales;
     }
   };
-  const list = Object.values(bySku).sort((a, b) => {
+  const list = Object.values(bySku).filter(x=>matchesProduct(x,query,ads.lookup)).sort((a, b) => {
     const va = sortVal(a), vb = sortVal(b);
     if (va === null || va === undefined) return 1;
     if (vb === null || vb === undefined) return -1;
@@ -5596,8 +5596,8 @@ function OrderSummary() {
   // 退款信息回写原订单行，order_date 不动 → 退货数与退款损失都算在订单发生月，
   // 退款月不再重复计一笔。跨月的部分要让看表的人知道「这个月的数会被下个月改写」。
   const mon = (v) => String(v || "").slice(0, 7);
-  const xRef = view.filter(r => isRef(r) && mon(r.refund_date) && mon(r.order_date) && mon(r.refund_date) !== mon(r.order_date));
-  const xRefAmt = xRef.reduce((a, r) => a + Number(r.refund_amt || 0), 0);
+  const visible=new Set(list.map(x=>x.key));
+  const xRef = view.filter(r => visible.has([r.platform||"amazon",r.store,r.plat_sku||r.sku||"(无SKU)"].join("|")) && isRef(r) && mon(r.refund_date) && mon(r.order_date) && mon(r.refund_date) !== mon(r.order_date));
   const xRefByPair = {};
   xRef.forEach(r => {
     const k = `${mon(r.order_date)} → ${mon(r.refund_date)}`;
@@ -5609,135 +5609,84 @@ function OrderSummary() {
   const yuan = (v) => v==null?"—":(v < 0 ? "-¥" : "¥") + Math.abs(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pct = (v) => v === null ? "—" : (v * 100).toFixed(2) + "%";
 
-  const GRID = "minmax(150px,1.5fr) 112px 68px 68px 78px 118px 118px 88px 96px 118px 88px";
-  const th = { padding: "9px 8px", color: "#fff", fontWeight: 600, fontSize: 11, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
-  const td = (i, align) => ({ padding: "8px 8px", fontSize: 11, lineHeight: 1.6, fontVariantNumeric: "tabular-nums",
-    textAlign: align || "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-    background: i % 2 ? C.bg : "transparent", borderRight: `1px solid ${C.line}` });
-  const COLS = [["产品", "left"], ["SKU", "left"], ["销售量", "right"], ["退货数", "right"], ["退货比率", "right"], ["营业额", "right"], ["产品毛利", "right"], ["产品毛利润率", "right"],
-    ["广告费¥", "right"], ["广告后利润¥", "right"], ["广告后利润率", "right"]];
-
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
-        <div style={{ fontSize: 14, fontWeight: 700 }}>单品利润统计</div>
-        <select value={plat} onChange={e => { setPlat(e.target.value); setAccount(""); }}
-          title="选择平台" style={selStyle(!!plat, 112)}>
-          <option value="">平台</option>
-          {PLATFORMS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+  const [info,setInfo]=useState(false);
+  const reset=()=>{setQuery("");setPlat("");setAccount("");setFromDate("");setToDate("");setSortKey("sales");setSortAsc(false)};
+  const columns=[["name","商品 / SKU"],["sales","销量"],["returns","退货数"],["retRate","退货率"],["revenue","营业额"],["gp","毛利"],["gm","毛利率"],["ad","广告费"],["net","广告后利润"],["npm","广告后利润率"]];
+  const profitText=x=>yuan(net(x))+(net(x)!=null&&(x.pending||x.missing)?"*":"");
+  const grossText=x=>x.pending&&!x.settled?"待结算":yuan(x.gp);
+  const summary={...total,missing:incomplete>0};
+  const kpis=[
+    ["营业额",yuan(total.revenue),total.sales+" 件销量 · "+total.returns+" 件退货"],
+    ["产品毛利",grossText(total),"毛利率 "+pct(margin(total.gp,total.base)),total.gp],
+    ["广告费",total.days.size?yuan(total.ad):"—",mixed?"含混投 "+yuan(mixed):"按报表覆盖日期计算"],
+    ["广告后利润",profitText(summary),unlinked?"有店铺缺订单数据":"已结算毛利减广告费",net(total)],
+    ["广告后利润率",pct(margin(net(total),total.base)),"按已结算营业额计算",net(total)]
+  ];
+  return <div className="adx itemSummary">
+    <style>{ADX_CSS}</style>
+    <style>{`
+      .itemSummary .tools input[type=search]{flex:1 1 280px}
+      .itemSummary .totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:12px;margin-bottom:14px}
+      .itemSummary .tile strong{display:block;overflow-wrap:anywhere}
+      .itemSummary :is(td,th):not(:first-child){text-align:right}
+      .itemSummary :is(td,th):first-child{width:21%;min-width:210px;max-width:350px;white-space:normal;overflow-wrap:anywhere}
+      .itemSummary .scroll th button{border:0;background:transparent;color:white;font:inherit;padding:0;min-height:24px}
+      .itemSummary .scroll th button:hover{text-decoration:underline}
+      .itemSummary tbody tr:hover td{background:#edf9f7}
+      .itemSummary .sum td{background:#e9f3fa;font-weight:700}
+      .itemSummary .loss{color:#b52f24}
+      .itemSummary .status{color:#94520c;background:#fff5e4;border-radius:7px;padding:9px 12px;margin-bottom:12px}
+    `}</style>
+    <section>
+      <div className="bar">
+        <select className="plat" aria-label="平台" value={plat} onChange={e=>{setPlat(e.target.value);setAccount("")}}>
+          <option value="">全部平台</option>{PLATFORMS.map(p=><option key={p.key} value={p.key}>{p.label}</option>)}
         </select>
-        <select value={account} onChange={e => setAccount(e.target.value)} disabled={!plat}
-          title={plat ? "选择账号" : "请先选平台"}
-          style={{ ...selStyle(!!account, 112), opacity: plat ? 1 : .55, cursor: plat ? "pointer" : "not-allowed" }}>
-          <option value="">{plat ? "账号" : "先选平台"}</option>
-          {accounts.map(a => <option key={a} value={a}>{a}</option>)}
-        </select>
-        <span style={{ fontSize: 12, color: C.sub }}>日期:</span>
-        <input type="date" value={fromDate} max={toDate || undefined} onChange={e => setFromDate(e.target.value)}
-          title="起始日期" aria-label="起始日期" style={selStyle(!!fromDate, 140)} />
-        <span style={{ fontSize: 11, color: C.faint }}>~</span>
-        <input type="date" value={toDate} min={fromDate || undefined} onChange={e => setToDate(e.target.value)}
-          title="截止日期" aria-label="截止日期" style={selStyle(!!toDate, 140)} />
-        {/* 排序栏（KK 2026-12-16）：按任意列排序，比例列亦可 */}
-        <span style={{ fontSize: 12, color: C.sub }}>排序:</span>
-        <select value={sortKey} onChange={e => setSortKey(e.target.value)} title="按哪一列排序"
-          aria-label="排序字段" style={selStyle(true, 124)}>
-          <option value="sales">销售量</option>
-          <option value="returns">退货数</option>
-          <option value="retRate">退货比率</option>
-          <option value="revenue">营业额</option>
-          <option value="gp">产品毛利</option>
-          <option value="gm">产品毛利润率</option>
-          <option value="ad">广告费</option>
-          <option value="net">广告后利润</option>
-          <option value="npm">广告后利润率</option>
-          <option value="name">产品名</option>
-        </select>
-        <button onClick={() => setSortAsc(a => !a)} title={sortAsc ? "当前升序，点击切降序" : "当前降序，点击切升序"}
-          style={{ padding: "5px 9px", minWidth: 62, background: C.panel, border: `1px solid ${C.line}`,
-            borderRadius: 6, color: C.brand, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-          {sortAsc ? "↑升序" : "↓降序"}
-        </button>
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
-          {rows.some(r => r.pnl_exclude) && (
-            <span title="Cdiscount 直发（Seller）订单的 SKU 与真实商品不符，已整体剔出本核算 — KK 2026-12-07"
-              style={{ fontSize: 11, color: C.faint }}>
-              已剔除直发 {rows.filter(r => r.pnl_exclude).length} 行
-            </span>
-          )}
-          <span style={{ fontSize: 12, color: C.brand, fontWeight: 600, padding: "3px 10px", borderRadius: 6, background: C.panel, border: `1px solid ${C.line}` }}>订单记录 × 广告分析</span>
-        </div>
+        <h1>单品利润统计</h1><div className="push"/>
+        {Object.entries(ads.latest).filter(([p])=>!plat||p===plat).map(([p,d])=><span className={"tag"+(toDate>d?" warm":"")} key={p}>{PLATFORM_LABEL[p]||p} 广告至 {d}</span>)}
+        <button aria-expanded={info} onClick={()=>setInfo(!info)}>{info?"收起说明":"核算说明"}</button>
       </div>
-      {err && <div style={{ color: C.ref, fontSize: 12, marginBottom: 10 }}>联动数据读取失败：{err}</div>}
-      {/* 追溯口径的可见化：数字会被下个月改写，别让看表的人以为是稳定值 — KK 2026-12-11 定 */}
-      {loaded && <div style={{background:C.panel,border:"1px solid "+C.line,borderRadius:8,padding:"10px 14px",fontSize:12,lineHeight:1.9,marginBottom:12,color:C.sub}}>
-        <strong style={{color:C.ink}}>广告报表最晚日期　</strong>
-        {Object.entries(ads.latest).filter(([p])=>!plat||plat===p).map(([p,d])=><span key={p} style={{marginRight:16}}>{PLATFORM_LABEL[p]||p} {d}</span>)}
-        <div>按下单日汇总，退款追溯原单。广告按报表日期扣除，周汇总按天均摊，重叠日期优先用新版。英镑暂按 ¥{AMZ_GBP_CNY} 换算。</div>
-        <div style={{color:C.brand}}>已扣广告 {yuan(total.ad)}　·　{total.pending} 行毛利待结算　·　{incomplete} 项下单日广告记录不全　·　混投单列 {yuan(mixed)}</div>
-        <div>毛利只含已结算行，利润率按已结算营业额计算。* 表示广告记录不全或仍有待结算订单。混投费用计入合计，单品不重复扣。</div>
-        {unlinked>0 && <div style={{color:C.ref}}>有 {yuan(unlinked)} 广告来自暂无订单数据的店铺，合计利润暂不显示。选择已接入订单的账号可看该店利润。</div>}
-        {ads.limited && (!plat||plat==="cdiscount") && <div>当前账号未读取到历史活动明细，CD 仅包含广告分析快照。</div>}
-      </div>}
-      {loaded && xRef.length > 0 && (
-        <div title={"按「订单月 → 退款月」拆：\n" + xRefTip}
-          style={{ fontSize: 11, color: C.faint, marginBottom: 10, cursor: "help" }}>
-          含 {xRef.length} 单跨月退款 €{xRefAmt.toFixed(2)}，已计入订单发生月（退款月不重复计）
+      <div className="tools">
+        <select aria-label="店铺" value={account} onChange={e=>setAccount(e.target.value)}>
+          <option value="">全部店铺</option>{accounts.map(a=><option key={a}>{a}</option>)}
+        </select>
+        <input type="search" aria-label="搜索商品" value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索商品名、型号、SKU 或 ASIN"/>
+        <span>下单日期</span>
+        <input type="date" aria-label="起始日期" value={fromDate} max={toDate||undefined} onChange={e=>setFromDate(e.target.value)}/>至
+        <input type="date" aria-label="截止日期" value={toDate} min={fromDate||undefined} onChange={e=>setToDate(e.target.value)}/>
+        <button onClick={reset}>重置</button>
+      </div>
+      {info&&<div className="tools">按下单日统计，退款追溯原单，可售退回按订单页计算。周广告费按天均摊，重叠日期优先使用新版。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，缺广告数据时显示 —。点击表头可排序。</div>}
+    </section>
+    {err?<section className="loss">数据读取失败　{err}</section>:!loaded?<section>正在读取订单和广告…</section>:<>
+      <div className="totals">{kpis.map(([label,value,hint,n])=><div className="tile" key={label}><div className="label"><i className="dot"/>{label}</div><strong className={n<0?"loss":""}>{value}</strong><small>{hint}</small></div>)}</div>
+      <section>
+        {(incomplete>0||total.pending>0||unlinked>0||ads.limited&&plat!=="amazon"&&plat!=="manomano"||Object.entries(ads.latest).some(([p,d])=>(!plat||plat===p)&&toDate>d))&&
+        <div className="status">{[
+          ...Object.entries(ads.latest).filter(([p,d])=>(!plat||plat===p)&&toDate>d).map(([p,d])=>(PLATFORM_LABEL[p]||p)+" 广告未覆盖至所选截止日"),
+          incomplete>0&&incomplete+" 项下单日广告记录不全",total.pending>0&&total.pending+" 行订单待结算",
+          unlinked>0&&yuan(unlinked)+" 广告缺店铺订单数据，暂不显示合计利润",
+          ads.limited&&(!plat||plat==="cdiscount")&&"CD 未读取到历史活动明细"
+        ].filter(Boolean).join("　·　")}　* 利润仅供参考</div>}
+        <div className="bar" style={{marginBottom:12}}><h2>商品明细</h2><span className="tag">{list.length} 项</span>
+          {xRef.length>0&&<span title={xRefTip}>跨月退款 {xRef.length} 行，已追溯</span>}
+          <span className="push">{scope}　·　人民币</span>
+          <select aria-label="排序字段" value={sortKey} onChange={e=>setSortKey(e.target.value)}>{columns.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select>
+          <button onClick={()=>setSortAsc(!sortAsc)}>{sortAsc?"↑ 升序":"↓ 降序"}</button>
         </div>
-      )}
-      {err ? null : !loaded ? (
-        <div style={{ background: C.panel, border: `1px dashed ${C.line}`, borderRadius: 12, padding: 60, textAlign: "center", color: C.faint, fontSize: 13 }}>正在读取订单记录…</div>
-      ) : list.length === 0 ? (
-        <div style={{ background: C.panel, border: `1px dashed ${C.line}`, borderRadius: 12, padding: 60, textAlign: "center", color: C.faint, fontSize: 13 }}>
-          {rows.length === 0 ? "暂无订单或广告数据" : `当前筛选（${scope}）下没有订单`}
-        </div>
-      ) : (
-        <div style={{ border: `1px solid ${C.line}`, borderRadius: 10, overflow: "auto" }}>
-          <div style={{ minWidth: 1160 }}>
-            <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
-              {COLS.map(([l]) => <div key={l} style={th} title={
-                l === "退货比率" ? "退货比率 = 退货数 ÷（销售量 + 退货数）；退款行不进营业额与销量，单列退货"
-                  : l === "广告费¥" ? "同店铺同商品的广告分析花费，按覆盖日期折算人民币"
-                  : l === "广告后利润¥" ? "广告后利润 = 产品毛利 − 广告费"
-                  : l === "广告后利润率" ? "广告后利润率 = 广告后利润 ÷ 已结算营业额"
-                  : l === "产品毛利润率" ? "产品毛利合计 ÷ 已结算营业额合计，一次相除，不逐行平均" : undefined
-              }>{l}</div>)}
-            </div>
-            {/* 合计行：毛利率 = 毛利合计÷营业额合计，一次相除，不逐行平均 — KK 2026-11-26 定 */}
-            <div style={{ display: "grid", gridTemplateColumns: GRID, background: C.panel2, fontSize: 11, fontWeight: 700,
-              borderBottom: `2px solid ${C.line}` }}>
-              <div style={{ padding: "10px 8px", color: C.brand }}>合计 {list.length} 个单品</div>
-              <div style={{ padding: "10px 8px", color: C.faint }}>{scope}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink }}>{total.sales}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink }}>{total.returns}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink, fontVariantNumeric: "tabular-nums" }} title="退货数 ÷（销售量+退货数）">{pct(retRate(total.returns, total.sales))}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.ink, fontVariantNumeric: "tabular-nums" }}>{yuan(total.revenue)}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.brand, fontVariantNumeric: "tabular-nums" }}>{total.pending&&!total.settled?"待结算":yuan(total.gp)}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.brand, fontVariantNumeric: "tabular-nums" }} title="毛利合计 ÷ 已结算营业额合计">{pct(margin(total.gp, total.base))}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: C.faint, fontVariantNumeric: "tabular-nums" }} title={"广告分析及历史周报去重合计"}>{total.days.size?yuan(total.ad):"—"}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: net(total) < 0 ? C.ref : C.brand, fontVariantNumeric: "tabular-nums" }} title="广告后利润合计 = 毛利合计 − 广告费合计">{yuan(net(total))}{net(total)!=null && (incomplete>0||total.pending)?"*":""}</div>
-              <div style={{ padding: "10px 8px", textAlign: "right", color: net(total) < 0 ? C.ref : C.brand, fontVariantNumeric: "tabular-nums" }} title="广告后利润合计 ÷ 已结算营业额合计">{pct(margin(net(total), total.base))}</div>
-            </div>
-            {list.map((x, i) => (
-              <div key={x.key} style={{ display: "grid", gridTemplateColumns: GRID, borderBottom: `1px solid ${C.line}` }} title={x.name+" · "+x.note}>
-                <div style={td(i)}>{x.name}<div style={{fontSize:10,color:C.sub}}>{x.store}{x.noStore?" · 缺订单源":x.mixed?" · 混投":""}{x.pending?" · 待结算":""}</div></div>
-                <div style={{ ...td(i), color: C.sub }}>{x.sku}</div>
-                <div style={td(i, "right")}>{x.sales}</div>
-                <div style={td(i, "right")}>{x.returns}</div>
-                <div style={td(i, "right")}>{pct(retRate(x.returns, x.sales))}</div>
-                <div style={td(i, "right")}>{yuan(x.revenue)}</div>
-                <div style={{ ...td(i, "right"), color: x.gp < 0 ? C.ref : C.ink }}>{x.pending&&!x.settled?"待结算":yuan(x.gp)}</div>
-                <div style={{ ...td(i, "right"), color: margin(x.gp, x.base) !== null && margin(x.gp, x.base) < 0 ? C.ref : C.ink }}>{pct(margin(x.gp, x.base))}</div>
-                <div style={{ ...td(i, "right"), color: C.faint }} title={x.note}>{x.days.size?yuan(x.ad):"—"}</div>
-                <div style={{ ...td(i, "right"), color: net(x) < 0 ? C.ref : C.ink }} title="广告后利润 = 毛利 − 广告费">{yuan(net(x))}{net(x)!=null && (x.missing||x.pending)?"*":""}</div>
-                <div style={{ ...td(i, "right"), color: margin(net(x), x.base) !== null && margin(net(x), x.base) < 0 ? C.ref : C.ink }} title="广告后利润 ÷ 已结算营业额">{pct(margin(net(x), x.base))}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
+        {!list.length?<div style={{textAlign:"center",padding:32}}>没有匹配的商品　<button onClick={reset}>清除筛选</button></div>:
+        <div className="scroll"><table><thead><tr>{columns.map(([k,l])=><th key={k} aria-sort={sortKey===k?(sortAsc?"ascending":"descending"):"none"}><button onClick={()=>{setSortKey(k);setSortAsc(k===sortKey?!sortAsc:k==="name")}}>{l}{sortKey===k?(sortAsc?" ↑":" ↓"):""}</button></th>)}</tr></thead>
+        <tbody>{[summary,...list].map(x=><tr key={x.key||"sum"} className={x===summary?"sum":""}>
+          <td title={x.note}>{x===summary?"筛选合计":<><b style={{color:"#00796e"}}>{x.name}</b><small>{x.sku} · {x.store}{x.noStore?" · 缺订单源":x.mixed?" · 混投":""}{x.pending?" · 待结算":""}</small></>}</td>
+          <td>{x.sales}</td><td>{x.returns}</td><td>{pct(retRate(x.returns,x.sales))}</td><td>{yuan(x.revenue)}</td>
+          <td className={x.gp<0?"loss":""}>{grossText(x)}</td><td className={x.gp<0?"loss":""}>{pct(margin(x.gp,x.base))}</td>
+          <td title={x.note}>{x.days.size?yuan(x.ad):"—"}</td><td className={net(x)<0?"loss":""}><b>{profitText(x)}</b></td>
+          <td className={net(x)<0?"loss":""}>{pct(margin(net(x),x.base))}</td>
+        </tr>)}</tbody></table></div>}
+      </section>
+    </>}
+  </div>;
+
 }
 
 // ---------------- 订单记录 (按 KK 2026-09-17 Excel「订单统计」表头) ----------------

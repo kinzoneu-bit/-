@@ -52,7 +52,7 @@ export function prepareAds({live,history,keys,weekly},orders,rates,gbp){
       const amount=Number(costs[date]||0)+Number(weeklyCost||0)/(end-start+1);
       if(!Number.isFinite(amount)||!['EUR','GBP'].includes(currency)) throw Error('广告花费或币种待核对');
       const rate=currency==='GBP'?gbp:rates.get(date.slice(0,7))||7.2;
-      slots.set(slot,{key,sku,store,platform,date,label:r.label||code,mixed,amount,currency,
+      slots.set(slot,{key,sku,code,store,platform,date,label:r.label||code,mixed,amount,currency,
         cost:amount*rate,source:r.priority===1?'历史周报':r.priority===2?'活动报表':'广告分析'});
       covered.add(group);
       if(!latest[platform]||latest[platform]<date) latest[platform]=date;
@@ -96,4 +96,24 @@ export function summarize(view,ads,plat,account,from,to,names){
       x.missing?'部分下单日缺广告记录':null].filter(Boolean).join(' · ');
   }
   return bySku;
+}
+
+const normalize=v=>String(v??'').normalize('NFKC').toLowerCase().replace(/[\s_.\-/]+/g,'');
+export function productIndex(orders,inventory,keys,history,items){
+  const index=new Map();
+  function add(key,...words){
+    if(!index.has(key)) index.set(key,new Set());
+    for(const word of words) if(word) index.get(key).add(normalize(word));
+  }
+  for(const r of orders) add([r.platform||'amazon',r.store,r.plat_sku||r.sku].join('|'),r.sku,r.product);
+  for(const r of inventory) if(r.sku) add([r.platform,r.store,r.sku].join('|'),r.asin,r.product_name);
+  for(const r of keys) add([r.platform,r.sku].join('|'),r.asin);
+  for(const r of history) for(const sku of r.skus||[]) add(['amazon',r.store,sku].join('|'),r.asin);
+  for(const a of items) add(a.key,a.code,a.label);
+  return index;
+}
+export function matchesProduct(x,query,index){
+  if(!query.trim()) return true;
+  const aliases=[normalize(x.name),normalize(x.sku),...(index?.get(x.key)||[]),...(index?.get(x.key.split('|')[0]+'|'+x.sku)||[])];
+  return query.trim().split(/\s+/).every(q=>aliases.some(alias=>alias.includes(normalize(q))));
 }

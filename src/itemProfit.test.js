@@ -29,3 +29,12 @@ test('shop filter separates identical SKU and zero sales still retain spend',()=
  assert.equal(x[1].gp-x[1].ad,-520);
  assert.equal(Object.keys(summarize([],run(),'amazon','另一店','','',{})).length,0);
 });
+
+import {productIndex,matchesProduct} from './itemProfit.js';
+test('product search covers names, raw SKU, compact model, ASIN and shop scope',()=>{
+ const x={key:'amazon|店|SKU',sku:'SKU',name:'QS-12 摄像头'};
+ const idx=productIndex([{...order,sku:'原始货号',plat_sku:'SKU'}],[],[],history,[]);
+ for(const q of ['摄像','qs12','原始货号','sKu','asin','QS12 摄像'])assert.equal(matchesProduct(x,q,idx),true);
+ assert.equal(matchesProduct({...x,key:'amazon|另一店|SKU'},'asin',idx),false);
+ assert.equal(matchesProduct(x,'E11',idx),false);
+});
