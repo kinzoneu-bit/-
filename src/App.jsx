@@ -1,4 +1,4 @@
-import {verifiedDays,refundInfo,netProfit,prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
+import {verifiedDays,refundInfo,displayProfit,displayRate,grossRate,prepareAds,summarize,productIndex,matchesProduct} from "./itemProfit.js";
 import OperationsPage from './OperationsPage';
 import { manoSku, FREIGHT, commission as manoComm, beforeDelivery, estimateOrders, monthResult, orderProfit, priceMap } from "./manoFreight.js";
 import React, { useState, useMemo, useEffect, useRef } from "react";
@@ -5556,8 +5556,8 @@ function OrderSummary() {
     return true;
   });
   const bySku=summarize(view,ads,plat,account,fromDate,toDate,cnMap);
-  const net = netProfit;
-  const margin = (gp,rev) => gp!=null && rev>0 ? gp/rev : null;
+  const net = displayProfit;
+
   const retRate = (returns, sales) => (returns + sales) > 0 ? returns / (returns + sales) : null;
   // 排序栏（KK 2026-12-16）：按所选列的数值排序，比例列用计算值；null 恒沉底
   const sortVal = (x) => {
@@ -5568,10 +5568,10 @@ function OrderSummary() {
       case "retRate": return retRate(x.returns, x.sales);
       case "revenue": return x.revenue;
       case "gp": return x.gp;
-      case "gm": return margin(x.review?null:x.gp, x.base);
+      case "gm": return grossRate(x);
       case "ad": return x.ad;
       case "net": return net(x);
-      case "npm": return margin(net(x), x.base);
+      case "npm": return displayRate(x);
       default: return x.sales;
     }
   };
@@ -5590,6 +5590,9 @@ function OrderSummary() {
   total.pending=list.reduce((n,x)=>n+x.pending,0);
   total.zeroVerified=list.length>0&&list.every(x=>x.zeroVerified);
   total.settled=list.reduce((n,x)=>n+x.settled,0);
+  total.rateProfit=list.reduce((n,x)=>n+x.rateProfit,0);
+  total.excluded=list.reduce((n,x)=>n+x.excluded,0);
+  total.noAdRecord=list.length>0&&list.every(x=>x.noAdRecord);
   total.base=list.reduce((n,x)=>n+x.base,0);
   const unlinked=list.filter(x=>x.noStore).reduce((n,x)=>n+x.ad,0);
   total.noStore=unlinked>0;
@@ -5616,19 +5619,22 @@ function OrderSummary() {
   const [info,setInfo]=useState(false);
   const reset=()=>{setQuery("");setPlat("");setAccount("");setFromDate("");setToDate("");setSortKey("sales");setSortAsc(false)};
   const columns=[["name","商品 / SKU"],["sales","销量"],["returns","退款件数"],["retRate","退款率"],["revenue","已知营业额"],["gp","毛利"],["gm","毛利率"],["ad","广告费"],["net","广告后利润"],["npm","广告后利润率"]];
-  const profitText=x=>net(x)==null?"待核":(x.estimated?"暂估 ":"实算 ")+yuan(net(x));
-  const grossText=x=>x.zeroVerified?yuan(0):!x.settled?"待核":(x.pending?"小计 ":x.estimated?"暂估 ":"")+yuan(x.gp);
+  const profitText=x=>net(x)==null?"待核":x.noAdRecord?grossText(x):(x.estimated?"暂估 ":"实算 ")+yuan(net(x));
+  const grossText=x=>x.zeroVerified?yuan(0):!x.settled?"待核":(x.pending?"小计 ":x.grossEstimated?"暂估 ":"")+yuan(x.gp);
   total.missing=incomplete>0||list.some(x=>net(x)==null);
   total.review=list.some(x=>x.review);
   total.unknownQty=list.some(x=>x.unknownQty);
-  total.estimated=list.some(x=>x.estimated);
+  total.grossEstimated=list.some(x=>x.grossEstimated);
+  total.estimated=list.some(x=>x.estimated||x.noAdRecord);
+  total.missing ||= !total.noAdRecord && total.review;
+  total.note="毛利率按可核算的已结算订单加权计算";
   const summary=total;
   const kpis=[
     ["已知营业额",yuan(total.revenue),total.unknownQty?"退款件数待核":total.sales+" 件销量 · "+total.returns+" 件退款"],
-    ["产品毛利",grossText(total),"毛利率 "+pct(margin(total.review?null:total.gp,total.base)),total.gp],
-    ["广告费",total.days.size?yuan(total.ad):"—",mixed?"含混投 "+yuan(mixed):"按报表覆盖日期计算"],
-    ["广告后利润",profitText(summary),unlinked?"有店铺缺订单数据":"已结算毛利减广告费",net(total)],
-    ["广告后利润率",pct(margin(net(total),total.base)),"按已结算营业额计算",net(total)]
+    ["产品毛利",grossText(total),"毛利率 "+pct(grossRate(total)),total.gp],
+    ["广告费",total.days.size?yuan(total.ad):total.noAdRecord?"无记录":"—",mixed?"含混投 "+yuan(mixed):total.noAdRecord?"未匹配广告，按毛利展示":"按报表覆盖日期计算"],
+    ["广告后利润",profitText(summary),total.noAdRecord?"本期无广告记录，按毛利展示":unlinked?"有店铺缺订单数据":"已结算毛利减广告费",net(total)],
+    ["广告后利润率",pct(displayRate(total)),"按已结算营业额计算",net(total)]
   ];
   return <div className="adx itemSummary">
     <style>{ADX_CSS}</style>
@@ -5664,16 +5670,16 @@ function OrderSummary() {
         <input type="date" aria-label="截止日期" value={toDate} min={fromDate||undefined} onChange={e=>setToDate(e.target.value)}/>
         <button onClick={reset}>重置</button>
       </div>
-      {info&&<div className="tools">按下单日统计，退款追溯原单，可售退回按订单页计算。退款件数与实物回仓分开，部分退款缺含税拆分时不计入已知营业额及毛利率。核对期内无订单且广告完整可归属时，广告后利润为负广告费，利润率不计算。广告优先日报，周报按覆盖天数暂估。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，缺广告数据时利润待核。点击表头可排序。</div>}
+      {info&&<div className="tools">本期无匹配广告记录时，广告后利润及利润率沿用毛利和毛利率。未匹配不代表已核实零花费。毛利率按可核算订单的毛利合计除以对应营业额，未结算或金额无法拆分的行不参与。按下单日统计，退款追溯原单，可售退回按订单页计算。退款件数与实物回仓分开，部分退款缺含税拆分时不计入已知营业额及毛利率。核对期内无订单且广告完整可归属时，广告后利润为负广告费，利润率不计算。广告优先日报，周报按覆盖天数暂估。英镑暂按 ¥{AMZ_GBP_CNY} 折算。毛利只含已结算订单，利润率以已结算营业额为分母。混投费用单列，已匹配广告但覆盖不全时广告后利润待核。点击表头可排序。</div>}
     </section>
     {err?<section className="loss">数据读取失败　{err}</section>:!loaded?<section>正在读取订单和广告…</section>:<>
       <div className="totals">{kpis.map(([label,value,hint,n])=><div className="tile" key={label}><div className="label"><i className="dot"/>{label}</div><strong className={n<0?"loss":""}>{value}</strong><small>{hint}</small></div>)}</div>
       <section>
         {ads.checksFailed&&<div className="status">暂时无法核对订单完整性，零销量广告利润待核。</div>}
-        {(incomplete>0||total.pending>0||unlinked>0||ads.limited&&plat!=="amazon"&&plat!=="manomano"||Object.entries(ads.latest).some(([p,d])=>(!plat||plat===p)&&toDate>d))&&
+        {(incomplete>0||total.excluded>0||total.pending>0||unlinked>0||ads.limited&&plat!=="amazon"&&plat!=="manomano"||Object.entries(ads.latest).some(([p,d])=>(!plat||plat===p)&&toDate>d))&&
         <div className="status">{[
           ...Object.entries(ads.latest).filter(([p,d])=>(!plat||plat===p)&&toDate>d).map(([p,d])=>(PLATFORM_LABEL[p]||p)+" 广告未覆盖至所选截止日"),
-          incomplete>0&&incomplete+" 项订单或广告覆盖待核",total.pending>0&&total.pending+" 行订单待结算",
+          incomplete>0&&incomplete+" 项订单或广告覆盖待核",total.pending>0&&total.pending+" 行订单待结算",total.excluded>0&&total.excluded+" 行退款或售价待核，未计入毛利率",
           unlinked>0&&yuan(unlinked)+" 广告缺店铺订单数据，暂不显示合计利润",
           ads.limited&&(!plat||plat==="cdiscount")&&"CD 未读取到历史活动明细"
         ].filter(Boolean).join("　·　")}　* 利润仅供参考</div>}
@@ -5688,9 +5694,9 @@ function OrderSummary() {
         <tbody>{[summary,...list].map(x=><tr key={x.key||"sum"} className={x===summary?"sum":""}>
           <td title={x.note}>{x===summary?"筛选合计":<><b style={{color:"#00796e"}}>{x.name}</b><small>{x.sku} · {x.store}{x.zeroVerified?" · 零销量已核":""}{x.noStore?" · 缺订单源":x.mixed?" · 混投":""}{x.pending?" · 待结算":""}</small></>}</td>
           <td>{x.unknownQty?"待核":x.sales}</td><td>{x.unknownQty?"待核":x.returns}</td><td>{x.unknownQty?"—":pct(retRate(x.returns,x.sales))}</td><td>{yuan(x.revenue)}</td>
-          <td className={x.gp<0?"loss":""}>{grossText(x)}</td><td className={x.gp<0?"loss":""}>{pct(margin(x.review?null:x.gp,x.base))}</td>
-          <td title={x.note}>{x.days.size?yuan(x.ad):"—"}</td><td className={net(x)<0?"loss":""}><b>{profitText(x)}</b></td>
-          <td className={net(x)<0?"loss":""}>{pct(margin(net(x),x.base))}</td>
+          <td className={x.gp<0?"loss":""}>{grossText(x)}</td><td title={"计入毛利率的毛利 "+yuan(x.rateProfit)+" / 营业额 "+yuan(x.base)+"，排除 "+(x.pending+x.excluded)+" 行"} className={grossRate(x)<0?"loss":""}>{pct(grossRate(x))}</td>
+          <td title={x.note}>{x.days.size?yuan(x.ad):x.noAdRecord?"无记录":"—"}</td><td className={net(x)<0?"loss":""}><b>{profitText(x)}</b></td>
+          <td className={displayRate(x)<0?"loss":""}>{pct(displayRate(x))}</td>
         </tr>)}</tbody></table></div>}
       </section>
     </>}

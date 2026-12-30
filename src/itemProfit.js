@@ -117,6 +117,21 @@ export function netProfit(x){
   return (!x.settled&&!x.zeroVerified)||x.pending||x.missing||x.mixed||x.noStore||!x.days.size ? null : x.gp-x.ad;
 }
 
+// Gross margin uses matched order lines. Keep full refund losses in the
+// numerator, but never combine a partial refund with an unknown TTC split.
+export function grossRate(x){
+  return x.base>0 ? x.rateProfit/x.base : null;
+}
+export function displayProfit(x){
+  if(x.noAdRecord && x.settled) return x.gp;
+  return netProfit(x);
+}
+export function displayRate(x){
+  if(x.noAdRecord) return grossRate(x);
+  const net=netProfit(x);
+  return net!=null && x.base>0 ? net/x.base : null;
+}
+
 export function summarize(view,ads,plat,account,from,to,names){
   const bySku=Object.create(null);
   const bounds=new Map();
@@ -128,7 +143,7 @@ export function summarize(view,ads,plat,account,from,to,names){
   }
   function entry(key,sku,store,name){
     return bySku[key]??={key,sku,store,name:names[sku]||name||sku,sales:0,returns:0,
-      revenue:0,base:0,settled:0,gp:0,ad:0,pending:0,days:new Set(),orders:new Set(),sources:new Set()};
+      revenue:0,base:0,rateProfit:0,excluded:0,settled:0,gp:0,ad:0,pending:0,days:new Set(),orders:new Set(),sources:new Set()};
   }
   for(const r of view){
     const sku=r.plat_sku||r.sku||'(无SKU)';
@@ -138,7 +153,8 @@ export function summarize(view,ads,plat,account,from,to,names){
     x.restored=(x.restored||0)+restored;
     x.unknownQty ||= units==null;
     x.review ||= partial||r.revenue_ttc==null;
-    x.estimated ||= r.estimated||r.platform==='manomano';
+    x.grossEstimated ||= r.estimated||r.platform==='manomano';
+    x.estimated ||= x.grossEstimated;
     if(r.region&&(r.platform||'amazon')==='amazon') (x.sites??=new Set()).add(r.region);
     x.returns+=returned;
     x.sales+=qty-returned;
@@ -147,7 +163,13 @@ export function summarize(view,ads,plat,account,from,to,names){
     x.orders.add(String(r.order_date).slice(0,10));
     includeDate([r.platform||'amazon',r.store].join('|'),String(r.order_date).slice(0,10));
     if(r.gross_profit==null) x.pending++;
-    else { x.gp+=Number(r.gross_profit); x.base+=sales; x.settled++; }
+    else {
+      const gp=Number(r.gross_profit);
+      x.gp+=gp;
+      x.settled++;
+      if(partial || (!ref && (r.revenue_ttc==null || !Number.isFinite(sales)))) x.excluded++;
+      else { x.base+=sales; x.rateProfit+=gp; }
+    }
   }
   const unresolved=new Set();
   for(const a of ads.items){
@@ -177,10 +199,11 @@ export function summarize(view,ads,plat,account,from,to,names){
     const noOrders=!x.orders.size;
     x.zeroVerified=!!(noOrders&&x.ad>0&&fullAds&&!x.mixed&&!x.noStore&&!x.incomplete&&!unresolved.has(shop)
       &&ads.verified&&[...x.days].every(d=>ads.verified.has(shop+'|'+d)));
-    x.missing=x.incomplete||unresolved.has(shop)||x.noStore||x.review||(noOrders&&!x.zeroVerified)||!fullAds||
-      [...x.days].some(d=>!x.allSites?.has(d)&&[...(x.sites||[])].some(site=>!x.coverage?.has(d+'|'+site)));
-    x.status=netProfit(x)==null?'待核':x.estimated?'暂估':'实算';
-    x.note=[x.store,x.status,x.zeroVerified?"订单已核对，零销量，广告后利润为负广告费":null,'可售冲回 '+(x.restored||0)+' 件',x.review?'营业额待核，暂不计入':null,x.noStore?"该店暂无订单源":null,...x.sources,x.mixed?'混投单列':null,x.pending?x.pending+' 行待结算':null,
+    x.noAdRecord=!noOrders&&!x.days.size&&!x.mixed&&!x.noStore;
+    x.missing=!x.noAdRecord&&(x.incomplete||unresolved.has(shop)||x.noStore||x.review||(noOrders&&!x.zeroVerified)||!fullAds||
+      [...x.days].some(d=>!x.allSites?.has(d)&&[...(x.sites||[])].some(site=>!x.coverage?.has(d+'|'+site))));
+    x.status=x.noAdRecord&&x.settled?'按毛利':netProfit(x)==null?'待核':x.estimated?'暂估':'实算';
+    x.note=[x.store,x.status,x.noAdRecord?'本期未匹配到广告，按已结算毛利展示':null,x.zeroVerified?"订单已核对，零销量，广告后利润为负广告费":null,'可售冲回 '+(x.restored||0)+' 件',x.excluded?x.excluded+' 行不计入毛利率':null,x.noStore?"该店暂无订单源":null,...x.sources,x.mixed?'混投单列':null,x.pending?x.pending+' 行待结算':null,
       x.missing?'订单或广告覆盖不足':null].filter(Boolean).join(' · ');
   }
   return bySku;

@@ -95,3 +95,21 @@ test('verified no sales does not overwrite losses on returned orders',()=>{
  assert.equal(x.zeroVerified,false);
  assert.equal(netProfit(x),-544);
 });
+
+import {grossRate,displayRate,displayProfit} from './itemProfit.js';
+test('no matching ads: show settled margin even with an unpriced pending line',()=>{
+ const [x]=Object.values(summarize([order,{...order,gross_profit:null,revenue_ttc:null}],{items:[]},'','','','',{}));
+ assert.deepEqual([x.pending,x.noAdRecord,displayProfit(x),grossRate(x),displayRate(x)],[1,true,100,100/210,100/210]);
+});
+test('margin excludes both sides of split refunds but retains full refund losses',()=>{
+ const rows=[order,{...order,qty:2,refund_qty:1,refund_amt:7,gross_profit:-16},{...order,refund_qty:1,refund_amt:10,gross_profit:-20}];
+ const [x]=Object.values(summarize(rows,{items:[]},'','','','',{}));
+ assert.deepEqual([x.gp,x.excluded,grossRate(x),displayRate(x),displayProfit(x)],[64,1,80/210,80/210,64]);
+ const [y]=Object.values(summarize(rows,run(),'','','','',{}));
+ assert.equal(grossRate(y),80/210);
+ assert.equal(displayProfit(y),null);
+});
+test('no ads and no settled orders gives neither a fabricated margin nor profit',()=>{
+ const [x]=Object.values(summarize([{...order,gross_profit:null}],{items:[]},'','','','',{}));
+ assert.deepEqual([grossRate(x),displayRate(x),displayProfit(x)],[null,null,null]);
+});
