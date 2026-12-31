@@ -10221,8 +10221,16 @@ const SKU_EMPTY = {
   length_cm: "", width_cm: "", height_cm: "", weight_kg: "",
   supplier: "", purchase_url: "", purchase_price: "",
   hs_code: "", customs_desc_en: "", origin_country: "", customs_value: "", flags: "",
+  amz_grade: "", cd_grade: "", mano_grade: "",
 };
 const SKU_NUM_KEYS = ["length_cm", "width_cm", "height_cm", "weight_kg", "purchase_price", "customs_value"];
+const SKU_PLATS = [
+  { key: "amz", label: "AMZ", name: "亚马逊", idCol: "amazon_asin", gradeCol: "amz_grade" },
+  { key: "cd", label: "CD", name: "Cdiscount", idCol: "cd_id", gradeCol: "cd_grade" },
+  { key: "mm", label: "MM", name: "ManoMano", idCol: "mano_ean", gradeCol: "mano_grade" },
+];
+const SKU_GRADES = ["A", "B", "C", "D"];
+const SKU_GRADE_COLOR = { A: "#4db6a4", B: "#5aa9ea", C: "#e0a34a", D: "#d9635b" };
 
 function SkuSection({ title, children }) {
   return (
@@ -10255,6 +10263,7 @@ function SkuMapping() {
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [gradePop, setGradePop] = useState(null);   // 平台等级评定小弹窗的 row
 
   const load = () => {
     supabase.from("sku_mapping").select("*").order("product_name", { ascending: true })
@@ -10326,6 +10335,18 @@ function SkuMapping() {
     setF("image_url", supabase.storage.from("cd-products").getPublicUrl(key).data.publicUrl);
   };
 
+  const saveGrade = async (row, plat, g) => {
+    if (busy) return;
+    setBusy(true);
+    const { error } = await supabase.from("sku_mapping")
+      .update({ [plat.gradeCol]: g, updated_at: new Date().toISOString() })
+      .eq("id", row.id);
+    setBusy(false);
+    if (error) { alert("等级保存失败：" + error.message); return; }
+    setRows(prev => prev.map(r => r.id === row.id ? { ...r, [plat.gradeCol]: g } : r));
+    setGradePop(prev => prev && prev.id === row.id ? { ...prev, [plat.gradeCol]: g } : prev);
+  };
+
   const kw = q.trim().toLowerCase();
   const view = rows.filter(r => {
     if (filter === "incomplete" && missingOf(r).length === 0) return false;
@@ -10340,10 +10361,21 @@ function SkuMapping() {
   const td = { padding: "8px 12px", borderRight: `1px solid ${C.line}`, verticalAlign: "middle" };
   const code = { fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 };
   const btn = { padding: "4px 10px", borderRadius: 6, fontSize: 11, cursor: "pointer", background: "transparent" };
-  const chip = (label, on) => (
-    <span style={{ padding: "2px 6px", borderRadius: 5, fontSize: 11, fontFamily: "ui-monospace,Consolas,monospace",
-      border: `1px solid ${on ? C.brand + "88" : C.line}`, color: on ? C.brand : C.faint, background: on ? C.brand + "14" : "transparent" }}>{label}</span>
-  );
+  const platChip = (p, r) => {
+    const on = !!r[p.idCol];
+    const g = r[p.gradeCol] || "";
+    return (
+      <span key={p.key} title={on ? `${p.name} · ${r[p.idCol]} · 等级 ${g || "未评定"}（点击评定）` : `${p.name} 未映射平台 ID`}
+        onClick={e => { e.stopPropagation(); if (on) setGradePop(r); }}
+        style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 6px", borderRadius: 5, fontSize: 11,
+          fontFamily: "ui-monospace,Consolas,monospace",
+          border: `1px solid ${on ? C.brand + "88" : C.line}`, color: on ? C.brand : C.faint,
+          background: on ? C.brand + "14" : "transparent", cursor: on ? "pointer" : "default" }}>
+        {p.label}
+        {g && <b style={{ color: SKU_GRADE_COLOR[g] || C.ink, fontSize: 11, fontWeight: 700 }}>{g}</b>}
+      </span>
+    );
+  };
   const fld = (label, k, extra = {}) => <SkuField key={k} label={label} k={k} val={form[k]} setF={setF} inp={inp} {...extra} />;
   const sec = (title, children) => <SkuSection title={title}>{children}</SkuSection>;
 
@@ -10413,7 +10445,7 @@ function SkuMapping() {
                         </td>
                         <td style={{ ...td, fontWeight: 600 }}>{r.product_name || "—"}</td>
                         <td style={td}>{r.warehouse_sku ? <span style={code}>{r.warehouse_sku}</span> : <span style={{ color: C.faint }}>—</span>}</td>
-                        <td style={td}><div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{chip("AMZ", !!r.amazon_asin)}{chip("CD", !!r.cd_id)}{chip("MM", !!r.mano_ean)}</div></td>
+                        <td style={td} onClick={e => e.stopPropagation()}><div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{SKU_PLATS.map(p => platChip(p, r))}</div></td>
                         <td style={{ ...td, color: C.sub }}>
                           {[r.category, r.tag].filter(Boolean).join(" / ") || <span style={{ color: C.faint }}>—</span>}
                         </td>
@@ -10511,6 +10543,47 @@ function SkuMapping() {
               <button onClick={save} disabled={busy} style={{ ...btn, padding: "7px 18px", background: C.brand, color: "#fff", border: "none", fontWeight: 600 }}>
                 {busy ? "保存中…" : "保存"}
               </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {gradePop && (
+        <>
+          <div onClick={() => setGradePop(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 10000 }} />
+          <div style={{ position: "fixed", left: "50%", top: "50%", transform: "translate(-50%,-50%)", width: 420, maxWidth: "94vw", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, zIndex: 10001, overflow: "hidden" }}>
+            <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "center" }}>
+              <span style={{ fontSize: 15, fontWeight: 700 }}>平台等级评定</span>
+              <button onClick={() => setGradePop(null)} style={{ marginLeft: "auto", background: "transparent", border: "none", color: C.sub, fontSize: 18, cursor: "pointer" }}>×</button>
+            </div>
+            <div style={{ padding: "14px 18px" }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{gradePop.product_name || "未命名"}</div>
+              <div style={{ fontSize: 11, color: C.sub, marginTop: 2, ...code }}>{gradePop.warehouse_sku || ""}</div>
+              {SKU_PLATS.filter(p => !!gradePop[p.idCol]).map(p => {
+                const cur = gradePop[p.gradeCol] || "";
+                return (
+                  <div key={p.key} style={{ marginTop: 16, paddingTop: 14, borderTop: `1px solid ${C.line}` }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</span>
+                      <span style={{ fontSize: 11, color: C.faint, ...code }}>{gradePop[p.idCol]}</span>
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8 }}>
+                      {SKU_GRADES.map(g => {
+                        const col = SKU_GRADE_COLOR[g];
+                        const active = cur === g;
+                        return (
+                          <button key={g} disabled={busy} onClick={() => saveGrade(gradePop, p, g)}
+                            style={{ padding: "9px 0", borderRadius: 8, cursor: busy ? "default" : "pointer", fontSize: 15, fontWeight: 700,
+                              background: active ? col + "28" : C.bg, border: `1px solid ${active ? col : C.line}`, color: col }}>
+                            {g}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              <div style={{ fontSize: 11, color: C.faint, marginTop: 14, textAlign: "center" }}>点击等级立即保存 · A / B / C / D 四级</div>
             </div>
           </div>
         </>
