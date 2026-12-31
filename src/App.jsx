@@ -693,7 +693,7 @@ export default function App() {
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
           ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
           // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["skumap", "SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
+          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["skumap", "商品信息以及平台SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
           ["keywordtrends", "关键词趋势"],
           ...(curRole === "finance" ? [] : [["adanalysis", "广告分析"]]),
           ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
@@ -10214,7 +10214,7 @@ function LegacyCostBook({ plat, month }) {
 // ═══════════════ 库存对账：每天库存减少 vs 当天订单出单（KK 2026-11-26） ═══════════════
 // 数据链：cd_sync 拉库存/订单 → push_cd_to_west 写 inventory → cd_recon 存快照+对账
 // 判定：可卖量减少 = 订单件数 → 一致；少减 = 有入库/退货回仓（不算异常）；多减 = 需人工核对
-// ═══════════════ 在线SKU映射管理 (2026-12-16 KK) ═══════════════
+// ═══════════════ 商品信息以及平台 SKU 映射（原「在线SKU映射管理」）(2026-12-16 KK / 12-31 改名) ═══════════════
 function SkuMapping() {
   const EMPTY = { category: "", tag: "", product_name: "", warehouse_sku: "", amazon_asin: "", cd_id: "", mano_ean: "" };
   const [rows, setRows] = useState([]);
@@ -10302,8 +10302,8 @@ function SkuMapping() {
     <div>
       <div style={{ display: "flex", alignItems: "flex-end", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
         <div>
-          <div style={{ fontSize: 17, fontWeight: 700 }}>在线SKU映射管理</div>
-          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>维护产品名字 ↔ 仓库SKU ↔ 亚马逊ASIN ↔ CD ID ↔ Mano EAN 的对应关系，保存后实时生效。</div>
+          <div style={{ fontSize: 17, fontWeight: 700 }}>商品信息以及平台 SKU 映射</div>
+          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>维护商品信息（类目 / 标记 / 产品名字）与仓库SKU ↔ 亚马逊ASIN ↔ CD ID ↔ Mano EAN 的对应关系，保存后实时生效。</div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜索产品 / 仓库SKU / ASIN / CD ID / EAN"
@@ -10366,7 +10366,7 @@ function SkuMapping() {
                   {view.length === 0 && editId !== "new" && (
                     <tr>
                       <td colSpan={8} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
-                        {rows.length === 0 ? "暂无SKU映射，点右上「＋ 新增映射」开始维护" : "没有匹配搜索条件的映射"}
+                        {rows.length === 0 ? "暂无商品信息及平台SKU映射，点右上「＋ 新增映射」开始维护" : "没有匹配搜索条件的映射"}
                       </td>
                     </tr>
                   )}
