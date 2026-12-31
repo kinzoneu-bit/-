@@ -10225,9 +10225,9 @@ const SKU_EMPTY = {
 };
 const SKU_NUM_KEYS = ["length_cm", "width_cm", "height_cm", "weight_kg", "carton_qty", "purchase_price", "customs_value"];
 const SKU_PLATS = [
-  { key: "amz", label: "AMZ", name: "亚马逊", idCol: "amazon_asin", gradeCol: "amz_grade" },
-  { key: "cd", label: "CD", name: "Cdiscount", idCol: "cd_id", gradeCol: "cd_grade" },
-  { key: "mm", label: "MM", name: "ManoMano", idCol: "mano_ean", gradeCol: "mano_grade" },
+  { key: "amz", label: "AMZ", name: "亚马逊", idCol: "amazon_asin", gradeCol: "amz_grade", salesPlatform: "amazon" },
+  { key: "cd", label: "CD", name: "Cdiscount", idCol: "cd_id", gradeCol: "cd_grade", salesPlatform: "cdiscount" },
+  { key: "mm", label: "MM", name: "ManoMano", idCol: "mano_ean", gradeCol: "mano_grade", salesPlatform: "manomano" },
 ];
 const SKU_GRADES = ["A", "B", "C", "D"];
 const SKU_GRADE_COLOR = { A: "#4db6a4", B: "#5aa9ea", C: "#e0a34a", D: "#d9635b" };
@@ -10264,6 +10264,7 @@ function SkuMapping() {
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [gradePop, setGradePop] = useState(null);   // 平台等级评定小弹窗的 row
+  const [salesKeys, setSalesKeys] = useState(new Set());  // 实际在售平台+SKU（来自视图 sku_platform_sales）
 
   const load = () => {
     supabase.from("sku_mapping").select("*").order("product_name", { ascending: true })
@@ -10274,7 +10275,19 @@ function SkuMapping() {
         setRows(data || []);
       });
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    supabase.from("sku_platform_sales").select("platform,plat_key").then(({ data }) => {
+      setSalesKeys(new Set((data || []).map(x => x.platform + "|" + x.plat_key)));
+    });
+  }, []);
+
+  const isSelling = (r, p) => {
+    const id = r[p.idCol];
+    if (!id) return false;
+    if (salesKeys.has(p.salesPlatform + "|" + id)) return true;
+    return p.key === "amz" && !!r.warehouse_sku && salesKeys.has("amazon|" + r.warehouse_sku);
+  };
 
   const fromRow = (r) => {
     const f = { ...EMPTY };
@@ -10362,17 +10375,20 @@ function SkuMapping() {
   const code = { fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 };
   const btn = { padding: "4px 10px", borderRadius: 6, fontSize: 11, cursor: "pointer", background: "transparent" };
   const platChip = (p, r) => {
-    const on = !!r[p.idCol];
+    const on = isSelling(r, p);
     const g = r[p.gradeCol] || "";
+    const tip = on
+      ? `${p.name} 在售 · ${r[p.idCol]} · 等级 ${g || "未评定"}（点击评定）`
+      : (r[p.idCol] ? `${p.name} 已填映射但库存/订单无在售记录` : `${p.name} 无在售记录`);
     return (
-      <span key={p.key} title={on ? `${p.name} · ${r[p.idCol]} · 等级 ${g || "未评定"}（点击评定）` : `${p.name} 未映射平台 ID`}
+      <span key={p.key} title={tip}
         onClick={e => { e.stopPropagation(); if (on) setGradePop(r); }}
         style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 6px", borderRadius: 5, fontSize: 11,
           fontFamily: "ui-monospace,Consolas,monospace",
           border: `1px solid ${on ? C.brand + "88" : C.line}`, color: on ? C.brand : C.faint,
           background: on ? C.brand + "14" : "transparent", cursor: on ? "pointer" : "default" }}>
         {p.label}
-        {g && <b style={{ color: SKU_GRADE_COLOR[g] || C.ink, fontSize: 11, fontWeight: 700 }}>{g}</b>}
+        {on && g && <b style={{ color: SKU_GRADE_COLOR[g] || C.ink, fontSize: 11, fontWeight: 700 }}>{g}</b>}
       </span>
     );
   };
@@ -10388,7 +10404,7 @@ function SkuMapping() {
       <div style={{ display: "flex", alignItems: "flex-end", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
         <div>
           <div style={{ fontSize: 17, fontWeight: 700 }}>商品信息以及平台 SKU 映射</div>
-          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>点任意一行维护商品图片、规格尺寸、采购链接与申报信息；搜索覆盖全部字段。</div>
+          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>点行维护商品档案；平台标签按库存/订单实际在售自动亮灰，点亮的标签可单独评 A/B/C/D 等级。</div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜索产品 / SKU / ASIN / EAN / HS"
@@ -10560,7 +10576,7 @@ function SkuMapping() {
             <div style={{ padding: "14px 18px" }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>{gradePop.product_name || "未命名"}</div>
               <div style={{ fontSize: 11, color: C.sub, marginTop: 2, ...code }}>{gradePop.warehouse_sku || ""}</div>
-              {SKU_PLATS.filter(p => !!gradePop[p.idCol]).map(p => {
+              {SKU_PLATS.filter(p => isSelling(gradePop, p)).map(p => {
                 const cur = gradePop[p.gradeCol] || "";
                 return (
                   <div key={p.key} style={{ marginTop: 16, paddingTop: 14, borderTop: `1px solid ${C.line}` }}>
