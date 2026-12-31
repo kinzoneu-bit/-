@@ -10460,7 +10460,13 @@ function SkuMapping() {
                             : <div style={{ width: 34, height: 34, borderRadius: 5, border: `1px dashed ${C.line}`, color: C.faint, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11 }}>—</div>}
                         </td>
                         <td style={{ ...td, fontWeight: 600 }}>{r.product_name || "—"}</td>
-                        <td style={td}>{r.warehouse_sku ? <span style={code}>{r.warehouse_sku}</span> : <span style={{ color: C.faint }}>—</span>}</td>
+                        <td style={td} title={r.warehouse_sku ? r.warehouse_sku : "暂无仓库SKU，暂显平台ID"}>
+                          {r.warehouse_sku
+                            ? <span style={code}>{r.warehouse_sku}</span>
+                            : (r.cd_id || r.mano_ean || r.amazon_asin)
+                              ? <span style={{ ...code, color: C.faint }}>{r.cd_id || r.mano_ean || r.amazon_asin}</span>
+                              : <span style={{ color: C.faint }}>—</span>}
+                        </td>
                         <td style={td} onClick={e => e.stopPropagation()}><div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{SKU_PLATS.map(p => platChip(p, r))}</div></td>
                         <td style={{ ...td, color: C.sub }}>
                           {[r.category, r.tag].filter(Boolean).join(" / ") || <span style={{ color: C.faint }}>—</span>}
