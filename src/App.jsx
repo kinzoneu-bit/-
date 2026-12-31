@@ -10218,12 +10218,12 @@ function LegacyCostBook({ plat, month }) {
 const SKU_EMPTY = {
   category: "", tag: "", product_name: "", warehouse_sku: "",
   amazon_asin: "", cd_id: "", mano_ean: "", barcode: "", image_url: "",
-  length_cm: "", width_cm: "", height_cm: "", weight_kg: "",
+  length_cm: "", width_cm: "", height_cm: "", weight_kg: "", carton_qty: "",
   supplier: "", purchase_url: "", purchase_price: "",
   hs_code: "", customs_desc_en: "", origin_country: "", customs_value: "", flags: "",
   amz_grade: "", cd_grade: "", mano_grade: "",
 };
-const SKU_NUM_KEYS = ["length_cm", "width_cm", "height_cm", "weight_kg", "purchase_price", "customs_value"];
+const SKU_NUM_KEYS = ["length_cm", "width_cm", "height_cm", "weight_kg", "carton_qty", "purchase_price", "customs_value"];
 const SKU_PLATS = [
   { key: "amz", label: "AMZ", name: "亚马逊", idCol: "amazon_asin", gradeCol: "amz_grade" },
   { key: "cd", label: "CD", name: "Cdiscount", idCol: "cd_id", gradeCol: "cd_grade" },
@@ -10502,11 +10502,12 @@ function SkuMapping() {
                 {fld("标记", "tag", { placeholder: "如 主推 / 新品" })}
               </>)}
 
-              {sec("规格尺寸", <>
+              {sec("单品包装尺寸", <>
                 {fld("长 (cm)", "length_cm")}
                 {fld("宽 (cm)", "width_cm")}
                 {fld("高 (cm)", "height_cm")}
                 {fld("重量 (kg)", "weight_kg")}
+                {fld("标准箱规数量 (件/箱)", "carton_qty", { wide: true })}
                 {volM3 !== null && (
                   <div style={{ gridColumn: "1 / -1", fontSize: 11, color: C.sub, background: C.bg, padding: "7px 10px", borderRadius: 6 }}>
                     体积 {volM3.toFixed(4)} m³ · 体积重约 {volWeight.toFixed(2)} kg（长×宽×高÷6000）
