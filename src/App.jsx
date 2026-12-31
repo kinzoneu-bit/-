@@ -10215,15 +10215,46 @@ function LegacyCostBook({ plat, month }) {
 // 数据链：cd_sync 拉库存/订单 → push_cd_to_west 写 inventory → cd_recon 存快照+对账
 // 判定：可卖量减少 = 订单件数 → 一致；少减 = 有入库/退货回仓（不算异常）；多减 = 需人工核对
 // ═══════════════ 商品信息以及平台 SKU 映射（原「在线SKU映射管理」）(2026-12-16 KK / 12-31 改名) ═══════════════
+const SKU_EMPTY = {
+  category: "", tag: "", product_name: "", warehouse_sku: "",
+  amazon_asin: "", cd_id: "", mano_ean: "", barcode: "", image_url: "",
+  length_cm: "", width_cm: "", height_cm: "", weight_kg: "",
+  supplier: "", purchase_url: "", purchase_price: "",
+  hs_code: "", customs_desc_en: "", origin_country: "", customs_value: "", flags: "",
+};
+const SKU_NUM_KEYS = ["length_cm", "width_cm", "height_cm", "weight_kg", "purchase_price", "customs_value"];
+
+function SkuSection({ title, children }) {
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: C.brand, paddingBottom: 6, marginBottom: 10, borderBottom: `1px solid ${C.line}` }}>{title}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px 12px" }}>{children}</div>
+    </div>
+  );
+}
+
+function SkuField({ label, k, val, setF, inp, placeholder, wide, mono }) {
+  return (
+    <div style={{ gridColumn: wide ? "1 / -1" : undefined }}>
+      <div style={{ fontSize: 11, color: C.sub, marginBottom: 4 }}>{label}</div>
+      <input value={val} onChange={e => setF(k, e.target.value)} placeholder={placeholder || ""}
+        type={SKU_NUM_KEYS.includes(k) ? "number" : "text"} step={SKU_NUM_KEYS.includes(k) ? "any" : undefined}
+        style={{ ...inp, ...(mono ? { fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 } : {}) }} />
+    </div>
+  );
+}
+
 function SkuMapping() {
-  const EMPTY = { category: "", tag: "", product_name: "", warehouse_sku: "", amazon_asin: "", cd_id: "", mano_ean: "" };
+  const EMPTY = SKU_EMPTY;
   const [rows, setRows] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
-  const [editId, setEditId] = useState(null);   // null | "new" | uuid
+  const [filter, setFilter] = useState("all");   // all | incomplete | noimg | complete
+  const [drawer, setDrawer] = useState(null);    // null | "new" | uuid
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   const load = () => {
     supabase.from("sku_mapping").select("*").order("product_name", { ascending: true })
@@ -10236,86 +10267,115 @@ function SkuMapping() {
   };
   useEffect(() => { load(); }, []);
 
-  const startAdd = () => { setForm(EMPTY); setEditId("new"); setErr(""); };
-  const startEdit = (r) => {
-    setForm({
-      category: r.category || "", tag: r.tag || "",
-      product_name: r.product_name || "", warehouse_sku: r.warehouse_sku || "",
-      amazon_asin: r.amazon_asin || "", cd_id: r.cd_id || "", mano_ean: r.mano_ean || "",
-    });
-    setEditId(r.id);
+  const fromRow = (r) => {
+    const f = { ...EMPTY };
+    Object.keys(EMPTY).forEach(k => { f[k] = r[k] === null || r[k] === undefined ? "" : String(r[k]); });
+    return f;
   };
-  const cancelEdit = () => { setEditId(null); setForm(EMPTY); };
+  const startAdd = () => { setForm({ ...EMPTY }); setDrawer("new"); setErr(""); };
+  const startEdit = (r) => { setForm(fromRow(r)); setDrawer(r.id); setErr(""); };
+  const closeDrawer = () => { setDrawer(null); setForm({ ...EMPTY }); };
   const setF = (k, v) => setForm(p => ({ ...p, [k]: v }));
+
+  const missingOf = (r) => {
+    const m = [];
+    if (!r.hs_code) m.push("缺HS");
+    if (!r.customs_desc_en) m.push("缺英文品名");
+    if (!r.image_url) m.push("缺图");
+    return m;
+  };
+  const completeCount = rows.filter(r => missingOf(r).length === 0).length;
 
   const save = async () => {
     if (busy) return;
-    const payload = {
-      category: form.category.trim(), tag: form.tag.trim(),
-      product_name: form.product_name.trim(), warehouse_sku: form.warehouse_sku.trim(),
-      amazon_asin: form.amazon_asin.trim(), cd_id: form.cd_id.trim(), mano_ean: form.mano_ean.trim(),
-    };
+    const payload = {};
+    Object.keys(EMPTY).forEach(k => {
+      payload[k] = SKU_NUM_KEYS.includes(k)
+        ? (form[k] === "" || form[k] === null ? null : Number(form[k]))
+        : String(form[k] || "").trim();
+    });
     if (!payload.product_name) { alert("请填写产品名字"); return; }
     setBusy(true);
-    const res = editId === "new"
+    const res = drawer === "new"
       ? await supabase.from("sku_mapping").insert(payload)
-      : await supabase.from("sku_mapping").update({ ...payload, updated_at: new Date().toISOString() }).eq("id", editId);
+      : await supabase.from("sku_mapping").update({ ...payload, updated_at: new Date().toISOString() }).eq("id", drawer);
     setBusy(false);
     if (res.error) { alert("保存失败：" + res.error.message); return; }
-    setEditId(null); setForm(EMPTY); load();
+    closeDrawer(); load();
   };
 
-  const del = async (r) => {
-    if (!window.confirm(`确认删除「${r.product_name || "未命名"}」这条映射？`)) return;
-    const { error } = await supabase.from("sku_mapping").delete().eq("id", r.id);
+  const del = async () => {
+    if (drawer === "new") return;
+    if (!window.confirm(`确认删除「${form.product_name || "未命名"}」这条商品信息？`)) return;
+    setBusy(true);
+    const { error } = await supabase.from("sku_mapping").delete().eq("id", drawer);
+    setBusy(false);
     if (error) { alert("删除失败：" + error.message); return; }
-    load();
+    closeDrawer(); load();
+  };
+
+  const uploadImg = async (file) => {
+    if (!file) return;
+    setUploading(true);
+    const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+    const sku = (form.warehouse_sku || "new").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const key = `sku_images/${sku}_${Date.now()}.${ext}`;
+    const { error } = await supabase.storage.from("cd-products").upload(key, file, { upsert: true, contentType: file.type });
+    setUploading(false);
+    if (error) { alert("图片上传失败：" + error.message); return; }
+    setF("image_url", supabase.storage.from("cd-products").getPublicUrl(key).data.publicUrl);
   };
 
   const kw = q.trim().toLowerCase();
-  const view = rows.filter(r => !kw || [r.category, r.tag, r.product_name, r.warehouse_sku, r.amazon_asin, r.cd_id, r.mano_ean]
-    .some(v => String(v || "").toLowerCase().includes(kw)));
+  const view = rows.filter(r => {
+    if (filter === "incomplete" && missingOf(r).length === 0) return false;
+    if (filter === "noimg" && r.image_url) return false;
+    if (filter === "complete" && missingOf(r).length > 0) return false;
+    if (!kw) return true;
+    return Object.keys(EMPTY).some(k => String(r[k] || "").toLowerCase().includes(kw));
+  });
 
   const inp = { width: "100%", padding: "7px 9px", background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" };
   const th = { padding: "10px 12px", fontSize: 12, color: "#fff", fontWeight: 600, textAlign: "left", borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "8px 12px", borderRight: `1px solid ${C.line}`, verticalAlign: "middle" };
   const code = { fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 };
   const btn = { padding: "4px 10px", borderRadius: 6, fontSize: 11, cursor: "pointer", background: "transparent" };
-
-  const editorRow = (isNew) => (
-    <tr style={{ background: "#f0faf8" }}>
-      <td style={td}><input value={form.category} onChange={e => setF("category", e.target.value)} placeholder="类目" style={inp} /></td>
-      <td style={td}><input value={form.tag} onChange={e => setF("tag", e.target.value)} placeholder="标记" style={inp} /></td>
-      <td style={td}><input autoFocus value={form.product_name} onChange={e => setF("product_name", e.target.value)} placeholder="产品名字（必填）" style={inp} /></td>
-      <td style={td}><input value={form.warehouse_sku} onChange={e => setF("warehouse_sku", e.target.value)} placeholder="仓库SKU" style={{ ...inp, ...code }} /></td>
-      <td style={td}><input value={form.amazon_asin} onChange={e => setF("amazon_asin", e.target.value)} placeholder="亚马逊ASIN" style={{ ...inp, ...code }} /></td>
-      <td style={td}><input value={form.cd_id} onChange={e => setF("cd_id", e.target.value)} placeholder="CD ID" style={{ ...inp, ...code }} /></td>
-      <td style={td}><input value={form.mano_ean} onChange={e => setF("mano_ean", e.target.value)} placeholder="Mano EAN" style={{ ...inp, ...code }} /></td>
-      <td style={{ ...td, borderRight: "none", whiteSpace: "nowrap" }}>
-        <button onClick={save} disabled={busy} style={{ ...btn, background: C.brand, color: "#fff", border: "none", fontWeight: 600, marginRight: 6 }}>{busy ? "保存中…" : "保存"}</button>
-        <button onClick={cancelEdit} style={{ ...btn, color: C.sub, border: `1px solid ${C.line}` }}>取消</button>
-      </td>
-    </tr>
+  const chip = (label, on) => (
+    <span style={{ padding: "2px 6px", borderRadius: 5, fontSize: 11, fontFamily: "ui-monospace,Consolas,monospace",
+      border: `1px solid ${on ? C.brand + "88" : C.line}`, color: on ? C.brand : C.faint, background: on ? C.brand + "14" : "transparent" }}>{label}</span>
   );
+  const fld = (label, k, extra = {}) => <SkuField key={k} label={label} k={k} val={form[k]} setF={setF} inp={inp} {...extra} />;
+  const sec = (title, children) => <SkuSection title={title}>{children}</SkuSection>;
+
+  const vol = [form.length_cm, form.width_cm, form.height_cm].every(v => v !== "");
+  const volM3 = vol ? (Number(form.length_cm) * Number(form.width_cm) * Number(form.height_cm) / 1000000) : null;
+  const volWeight = volM3 !== null ? volM3 * 167 : null;
 
   return (
     <div>
       <div style={{ display: "flex", alignItems: "flex-end", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
         <div>
           <div style={{ fontSize: 17, fontWeight: 700 }}>商品信息以及平台 SKU 映射</div>
-          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>维护商品信息（类目 / 标记 / 产品名字）与仓库SKU ↔ 亚马逊ASIN ↔ CD ID ↔ Mano EAN 的对应关系，保存后实时生效。</div>
+          <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>点任意一行维护商品图片、规格尺寸、采购链接与申报信息；搜索覆盖全部字段。</div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜索产品 / 仓库SKU / ASIN / CD ID / EAN"
-            style={{ width: 290, padding: "8px 12px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 12, color: C.ink, outline: "none" }} />
-          <button onClick={startAdd} disabled={editId === "new"}
-            style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: C.brand, color: "#fff", fontSize: 12, fontWeight: 600, cursor: editId === "new" ? "default" : "pointer", opacity: editId === "new" ? 0.55 : 1 }}>＋ 新增映射</button>
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜索产品 / SKU / ASIN / EAN / HS"
+            style={{ width: 280, padding: "8px 12px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 12, color: C.ink, outline: "none" }} />
+          <select value={filter} onChange={e => setFilter(e.target.value)}
+            style={{ padding: "8px 10px", background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, fontSize: 12, color: C.ink, outline: "none" }}>
+            <option value="all">全部</option>
+            <option value="incomplete">申报 / 图片待补</option>
+            <option value="noimg">缺商品图</option>
+            <option value="complete">资料齐全</option>
+          </select>
+          <button onClick={startAdd}
+            style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: C.brand, color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>＋ 新增商品</button>
         </div>
       </div>
 
       {err && (
         <div style={{ background: "#b8433a18", border: "1px solid #b8433a66", borderRadius: 8, padding: "10px 14px", marginBottom: 12, fontSize: 12, color: "#b8433a" }}>
-          读取失败（请确认已执行 sql/sku_mapping_20261216.sql）：{err}
+          读取失败（请确认已执行 sql/sku_mapping_product_info_20261231.sql）：{err}
         </div>
       )}
 
@@ -10324,54 +10384,133 @@ function SkuMapping() {
       ) : (
         <>
           <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>
-            共 <b style={{ color: C.ink }}>{rows.length}</b> 条映射{kw ? `，筛选命中 ${view.length} 条` : ""}
+            共 <b style={{ color: C.ink }}>{rows.length}</b> 条 · 资料齐全 <b style={{ color: C.brand }}>{completeCount}</b> · 待补 <b style={{ color: "#e0a34a" }}>{rows.length - completeCount}</b>{kw || filter !== "all" ? `，当前显示 ${view.length} 条` : ""}
           </div>
           <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "hidden" }}>
             <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 1160 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 900 }}>
                 <thead>
                   <tr style={{ background: "#1f3a68" }}>
-                    <th style={{ ...th, width: "8%" }}>类目</th>
-                    <th style={{ ...th, width: "8%" }}>标记</th>
-                    <th style={{ ...th, width: "20%" }}>产品名字</th>
-                    <th style={{ ...th, width: "14%" }}>仓库SKU</th>
-                    <th style={{ ...th, width: "13%" }}>亚马逊ASIN</th>
-                    <th style={{ ...th, width: "13%" }}>CD ID</th>
-                    <th style={{ ...th, width: "14%" }}>Mano EAN</th>
-                    <th style={{ ...th, width: "10%", borderRight: "none" }}>操作</th>
+                    <th style={{ ...th, width: 56 }}>图</th>
+                    <th style={{ ...th, width: "25%" }}>产品名字</th>
+                    <th style={{ ...th, width: "15%" }}>仓库SKU</th>
+                    <th style={{ ...th, width: "22%" }}>平台 ID</th>
+                    <th style={{ ...th, width: "18%" }}>类目 / 标记</th>
+                    <th style={{ ...th, width: "14%", borderRight: "none" }}>申报状态</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {editId === "new" && editorRow(true)}
                   {view.map((r, i) => {
-                    if (editId === r.id) return <React.Fragment key={r.id}>{editorRow(false)}</React.Fragment>;
-                    const bg = i % 2 ? C.bg : C.panel;
-                    const val = (s) => s ? <span style={code}>{s}</span> : <span style={{ color: C.faint }}>—</span>;
+                    const bg = drawer === r.id ? "#163a3a" : (i % 2 ? C.bg : C.panel);
+                    const miss = missingOf(r);
                     return (
-                      <tr key={r.id} style={{ background: bg, borderTop: `1px solid ${C.line}` }}>
-                        <td style={td}>{r.category ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#1f3a6812", color: "#1f3a68", fontSize: 11, fontWeight: 600 }}>{r.category}</span> : <span style={{ color: C.faint }}>—</span>}</td>
-                        <td style={td}>{r.tag ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#0f8a7c18", color: "#0f8a7c", fontSize: 11, fontWeight: 600 }}>{r.tag}</span> : <span style={{ color: C.faint }}>—</span>}</td>
+                      <tr key={r.id} onClick={() => startEdit(r)}
+                        style={{ background: bg, borderTop: `1px solid ${C.line}`, cursor: "pointer" }}>
+                        <td style={td}>
+                          {r.image_url
+                            ? <img src={r.image_url} alt="" style={{ width: 34, height: 34, objectFit: "cover", borderRadius: 5, border: `1px solid ${C.line}` }} />
+                            : <div style={{ width: 34, height: 34, borderRadius: 5, border: `1px dashed ${C.line}`, color: C.faint, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11 }}>—</div>}
+                        </td>
                         <td style={{ ...td, fontWeight: 600 }}>{r.product_name || "—"}</td>
-                        <td style={td}>{val(r.warehouse_sku)}</td>
-                        <td style={td}>{val(r.amazon_asin)}</td>
-                        <td style={td}>{val(r.cd_id)}</td>
-                        <td style={td}>{val(r.mano_ean)}</td>
-                        <td style={{ ...td, borderRight: "none", whiteSpace: "nowrap" }}>
-                          <button onClick={() => startEdit(r)} disabled={editId !== null} style={{ ...btn, color: C.brand, border: `1px solid ${C.brand}66`, marginRight: 6, opacity: editId !== null ? 0.45 : 1 }}>编辑</button>
-                          <button onClick={() => del(r)} style={{ ...btn, color: "#b8433a", border: "1px solid #b8433a66" }}>删除</button>
+                        <td style={td}>{r.warehouse_sku ? <span style={code}>{r.warehouse_sku}</span> : <span style={{ color: C.faint }}>—</span>}</td>
+                        <td style={td}><div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{chip("AMZ", !!r.amazon_asin)}{chip("CD", !!r.cd_id)}{chip("MM", !!r.mano_ean)}</div></td>
+                        <td style={{ ...td, color: C.sub }}>
+                          {[r.category, r.tag].filter(Boolean).join(" / ") || <span style={{ color: C.faint }}>—</span>}
+                        </td>
+                        <td style={{ ...td, borderRight: "none" }} title={miss.length ? miss.join(" / ") : "资料齐全"}>
+                          {miss.length === 0
+                            ? <span style={{ padding: "2px 8px", borderRadius: 10, background: "#4db6a420", color: C.brand, fontSize: 11, fontWeight: 600 }}>齐全</span>
+                            : <span style={{ padding: "2px 8px", borderRadius: 10, background: "#e0a34a20", color: "#e0a34a", fontSize: 11, fontWeight: 600 }}>{miss[0]}{miss.length > 1 ? ` +${miss.length - 1}` : ""}</span>}
                         </td>
                       </tr>
                     );
                   })}
-                  {view.length === 0 && editId !== "new" && (
+                  {view.length === 0 && (
                     <tr>
-                      <td colSpan={8} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
-                        {rows.length === 0 ? "暂无商品信息及平台SKU映射，点右上「＋ 新增映射」开始维护" : "没有匹配搜索条件的映射"}
+                      <td colSpan={6} style={{ padding: "42px 20px", textAlign: "center", color: C.faint, fontSize: 13, borderTop: `1px solid ${C.line}` }}>
+                        {rows.length === 0 ? "暂无商品信息，点右上「＋ 新增商品」开始建档" : "没有匹配筛选条件的商品"}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {drawer !== null && (
+        <>
+          <div onClick={closeDrawer} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 9998 }} />
+          <div style={{ position: "fixed", right: 0, top: 0, bottom: 0, width: 520, maxWidth: "96vw", background: C.panel, borderLeft: `1px solid ${C.line}`, zIndex: 9999, display: "flex", flexDirection: "column" }}>
+            <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.line}`, display: "flex", alignItems: "center" }}>
+              <span style={{ fontSize: 15, fontWeight: 700 }}>{drawer === "new" ? "新增商品" : "商品档案"}</span>
+              {drawer !== "new" && <span style={{ marginLeft: 10, ...code, color: C.sub }}>{form.warehouse_sku || ""}</span>}
+              <button onClick={closeDrawer} style={{ marginLeft: "auto", background: "transparent", border: "none", color: C.sub, fontSize: 18, cursor: "pointer" }}>×</button>
+            </div>
+
+            <div style={{ flex: 1, overflowY: "auto", padding: "16px 18px" }}>
+              <div style={{ display: "flex", gap: 14, alignItems: "center", marginBottom: 18 }}>
+                {form.image_url
+                  ? <img src={form.image_url} alt="" style={{ width: 84, height: 84, objectFit: "cover", borderRadius: 8, border: `1px solid ${C.line}` }} />
+                  : <div style={{ width: 84, height: 84, borderRadius: 8, border: `1px dashed ${C.line}`, background: C.bg, display: "flex", alignItems: "center", justifyContent: "center", color: C.faint, fontSize: 12 }}>暂无图片</div>}
+                <div style={{ flex: 1 }}>
+                  <label style={{ display: "inline-block", padding: "7px 12px", borderRadius: 6, background: C.brand, color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer", marginBottom: 8 }}>
+                    {uploading ? "上传中…" : "上传商品图"}
+                    <input type="file" accept="image/*" style={{ display: "none" }} onChange={e => uploadImg(e.target.files[0])} />
+                  </label>
+                  <input value={form.image_url} onChange={e => setF("image_url", e.target.value)} placeholder="或粘贴图片链接"
+                    style={{ ...inp, fontSize: 11 }} />
+                </div>
+              </div>
+
+              {sec("基础信息", <>
+                {fld("产品名字（必填）", "product_name", { placeholder: "商品名称", wide: true })}
+                {fld("类目", "category", { placeholder: "如 宠物 / 家居" })}
+                {fld("标记", "tag", { placeholder: "如 主推 / 新品" })}
+              </>)}
+
+              {sec("规格尺寸", <>
+                {fld("长 (cm)", "length_cm")}
+                {fld("宽 (cm)", "width_cm")}
+                {fld("高 (cm)", "height_cm")}
+                {fld("重量 (kg)", "weight_kg")}
+                {volM3 !== null && (
+                  <div style={{ gridColumn: "1 / -1", fontSize: 11, color: C.sub, background: C.bg, padding: "7px 10px", borderRadius: 6 }}>
+                    体积 {volM3.toFixed(4)} m³ · 体积重约 {volWeight.toFixed(2)} kg（长×宽×高÷6000）
+                  </div>
+                )}
+              </>)}
+
+              {sec("采购信息", <>
+                {fld("供应商", "supplier", { placeholder: "供应商名称" })}
+                {fld("采购价 (¥)", "purchase_price")}
+                {fld("采购链接", "purchase_url", { placeholder: "1688 / 采购单链接", wide: true, mono: true })}
+              </>)}
+
+              {sec("平台映射", <>
+                {fld("仓库 SKU", "warehouse_sku", { mono: true })}
+                {fld("条码 EAN / UPC", "barcode", { mono: true })}
+                {fld("亚马逊 ASIN", "amazon_asin", { mono: true })}
+                {fld("CD ID", "cd_id", { mono: true })}
+                {fld("Mano EAN", "mano_ean", { mono: true })}
+              </>)}
+
+              {sec("申报信息", <>
+                {fld("HS code", "hs_code", { placeholder: "如 8509809000", mono: true })}
+                {fld("原产国", "origin_country", { placeholder: "CN" })}
+                {fld("英文申报名", "customs_desc_en", { placeholder: "Customs description (EN)", wide: true })}
+                {fld("申报价值", "customs_value", { placeholder: "USD / EUR 申报金额" })}
+                {fld("敏感标记", "flags", { placeholder: "电池 / 液体 / 磁性 / 含木" })}
+              </>)}
+            </div>
+
+            <div style={{ padding: "12px 18px", borderTop: `1px solid ${C.line}`, display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              {drawer !== "new" && <button onClick={del} disabled={busy} style={{ ...btn, marginRight: "auto", color: "#b8433a", border: "1px solid #b8433a66" }}>删除</button>}
+              <button onClick={closeDrawer} style={{ ...btn, padding: "7px 14px", color: C.sub, border: `1px solid ${C.line}` }}>取消</button>
+              <button onClick={save} disabled={busy} style={{ ...btn, padding: "7px 18px", background: C.brand, color: "#fff", border: "none", fontWeight: 600 }}>
+                {busy ? "保存中…" : "保存"}
+              </button>
             </div>
           </div>
         </>
