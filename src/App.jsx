@@ -693,7 +693,7 @@ export default function App() {
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
           ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
           // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接评分"], ["skumap", "商品信息以及平台SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
+          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接判定"], ["skumap", "商品信息以及平台SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
           ["keywordtrends", "关键词趋势"],
           ...(curRole === "finance" ? [] : [["adanalysis", "广告分析"]]),
           ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
