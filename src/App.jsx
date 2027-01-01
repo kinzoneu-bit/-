@@ -8043,6 +8043,79 @@ const purMoney = (v) => (v === null || v === undefined || v === "" ? "—" : Num
 // 采购单展开行内联编辑（KK 2026-12-04）：
 // 价格 / 日期 / 备注三块从弹窗搬到这里，改完点「保存」直接写这张单，不用再开弹窗。
 // 口径：货款 = 采购单价 × 数量 → 总额 = 货款 + 运费 + 税费 → 折合单价 = 总额 ÷ 数量。
+// 采购商品选择（KK 2027-01-01）：只能从「商品信息以及平台 SKU 映射」里选，
+// 输入前几个字模糊搜索（产品名 / 库存SKU / ASIN / CD ID / Mano EAN / 条码），选中后自动带出库存SKU与ASIN
+function POProductPick({ item, opts, onChange, canRemove, onRemove }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState(item.product_name || "");
+  const box = useRef(null);
+  useEffect(() => { setQ(item.product_name || ""); }, [item.product_name]); // eslint-disable-line
+  useEffect(() => {
+    const h = (e) => { if (box.current && !box.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, []);
+  const kw = q.trim().toLowerCase();
+  const list = (kw
+    ? opts.filter(o => [o.product_name, o.warehouse_sku, o.amazon_asin, o.cd_id, o.mano_ean, o.barcode]
+      .some(v => String(v || "").toLowerCase().includes(kw)))
+    : opts).slice(0, 40);
+  const pick = (o) => {
+    onChange({
+      product_name: o.product_name || "",
+      sku: o.warehouse_sku || o.cd_id || o.mano_ean || "",
+      asin: o.amazon_asin || "",
+      map_id: o.id,
+    });
+    setQ(o.product_name || "");
+    setOpen(false);
+  };
+  const mi = { width: "100%", boxSizing: "border-box", padding: "7px 9px", background: C.bg,
+    border: `1px solid ${open ? C.brand : C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" };
+  return (
+    <div ref={box} style={{ position: "relative" }}>
+      <div style={{ display: "flex", gap: 4 }}>
+        <input value={q} placeholder="输入前几个字搜索商品档案…"
+          onFocus={() => setOpen(true)}
+          onChange={e => {
+            setQ(e.target.value); setOpen(true);
+            // 只要手动改了字，就清掉已选商品，强制必须从档案点选
+            if (e.target.value !== item.product_name) onChange({ product_name: "", sku: "", asin: "", map_id: null });
+          }}
+          style={mi} />
+        {canRemove && <button type="button" onClick={onRemove} title="删除这一行"
+          style={{ padding: "0 8px", borderRadius: 6, border: `1px solid ${C.line}`, background: "transparent", color: C.drop, cursor: "pointer", fontSize: 13 }}>✕</button>}
+      </div>
+      {open && (
+        <div style={{ position: "absolute", top: "100%", left: 0, width: 380, maxHeight: 280, overflowY: "auto",
+          zIndex: 200, marginTop: 4, background: C.panel2, border: `1px solid ${C.brand}77`, borderRadius: 8,
+          boxShadow: "0 8px 26px #0009" }}>
+          <div style={{ padding: "6px 10px", fontSize: 10.5, color: C.faint, borderBottom: `1px solid ${C.line}` }}>
+            商品信息以及平台 SKU 映射 · {list.length} 条可选
+          </div>
+          {list.map(o => (
+            <div key={o.id} onMouseDown={e => e.preventDefault()} onClick={() => pick(o)}
+              style={{ padding: "7px 10px", cursor: "pointer", borderBottom: `1px solid ${C.line}66`,
+                background: o.id === item.map_id ? C.brand + "1a" : "transparent" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: C.ink }}>{o.product_name || "未命名"}</span>
+                <span style={{ marginLeft: "auto", fontSize: 10.5, color: C.brand, fontFamily: "ui-monospace,Consolas,monospace" }}>
+                  {o.warehouse_sku || o.cd_id || o.mano_ean || "—"}
+                </span>
+              </div>
+              <div style={{ fontSize: 10, color: C.faint, marginTop: 2 }}>
+                {[o.amazon_asin ? "AMZ " + o.amazon_asin : "", o.cd_id ? "CD " + o.cd_id : "", o.mano_ean ? "MM " + o.mano_ean : ""]
+                  .filter(Boolean).join(" · ") || "无平台映射"}
+              </div>
+            </div>
+          ))}
+          {!list.length && <div style={{ padding: "18px 10px", textAlign: "center", color: C.faint, fontSize: 11.5 }}>没有匹配的商品，请先去「商品信息以及平台 SKU 映射」建档</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // 收货单元格（KK 2026-12-04）：不再塞进展开页，行内两个输入 = 入库日期 + 收到数量；
 // 改完点走（同一格里跳另一输入不算离开）→ 弹密码 → 一次写入 warehouse_in_date / received_qty / receive_status
 function POReceiptCell({ r, canEdit, onSubmit }) {
@@ -8267,6 +8340,7 @@ function Purchase() {
   const [sub, setSub] = useState("po");          // po | supplier | price
   const [rows, setRows] = useState([]);          // v_purchase_overview
   const [supList, setSupList] = useState([]);    // purchase_suppliers
+  const [skuOpts, setSkuOpts] = useState([]);    // sku_mapping（商品信息以及平台 SKU 映射）
   const [priceList, setPriceList] = useState([]);// v_price_stats
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
@@ -8319,9 +8393,11 @@ function Purchase() {
     setLoading(true); setErr("");
     // v_purchase_overview 建视图时定死了列，加不了「入库日期」；
     // 单独查 purchase_records 再按 id 合并，避免为了一列重建视图 — KK 2026-11-28
-    const [poR, supR, dtR, batR] = await Promise.all([
+    const [poR, supR, skuR, dtR, batR] = await Promise.all([
       supabase.from("v_purchase_overview").select("*").order("order_date", { ascending: false, nullsFirst: false }).limit(1000),
       supabase.from("purchase_suppliers").select("*").order("name"),
+      // 商品档案（KK 2027-01-01）：采购商品只能从这张表选择
+      supabase.from("sku_mapping").select("id,product_name,warehouse_sku,amazon_asin,cd_id,mano_ean,barcode").order("product_name").limit(1000),
       // v_purchase_overview 是定死的列，is_draft 也要单独取再合并（同 warehouse_in_date）
       supabase.from("purchase_records").select("id,warehouse_in_date,is_draft").limit(2000),
       // 发货分配一次性取全量（KK 2026-11-28）：行上就要看到「哪个平台发多少」，不能展开才拉
@@ -8340,6 +8416,7 @@ function Purchase() {
     })));
     if (!supR.error) setSupList(supR.data || []);
     else if (!poR.error) setErr(supR.error.message);
+    if (!skuR.error) setSkuOpts(skuR.data || []);
     setLoading(false);
   };
   useEffect(() => { if (roleReady) load(); }, [roleReady]);
@@ -8379,9 +8456,11 @@ function Purchase() {
     while (used.has(pre + String(n).padStart(3, "0"))) n++;
     return pre + String(n).padStart(3, "0");
   };
+  const blankPOItem = () => ({ product_name: "", sku: "", asin: "", qty: "", map_id: null });
   const blankPO = () => ({
     id: null, po_no: genPoNo(), order_date: TODAY, store: "", supplier: "", supplier_id: "",
-    product_name: "", sku: "", asin: "", qty: "", unit_price: "", goods_amount: "",
+    product_name: "", sku: "", asin: "", qty: "", items: [blankPOItem()],
+    unit_price: "", goods_amount: "",
     freight: "", tax_amount: "", total_amount: "", currency: "CNY",
     pay_terms: "", pay_date: "", arrive_date: "", warehouse_in_date: "", tracking_no: "", note: "",
   });
@@ -8390,6 +8469,8 @@ function Purchase() {
     id: r.id, po_no: r.po_no || "", order_date: r.order_date ? String(r.order_date).slice(0, 10) : "", store: r.store || "",
     supplier: r.supplier || "", supplier_id: r.supplier_id || "",
     product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "",
+    items: [{ product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "", qty: r.qty ?? "",
+      map_id: (skuOpts.find(x => x.product_name === r.product_name) || {}).id || null }],
     qty: r.qty ?? "", unit_price: r.unit_price ?? "", goods_amount: r.goods_amount ?? "",
     freight: r.freight ?? "", tax_amount: r.tax_amount ?? "", total_amount: r.total_amount ?? "",
     currency: r.currency || "CNY", pay_terms: r.pay_terms || "",
@@ -8424,13 +8505,19 @@ function Purchase() {
   const submitPO = (asDraft) => {
     const f = form;
     const draft = !!asDraft;
+    // 一单多 SKU（KK 2027-01-01）：同一个 po_no 下写多行 purchase_records，
+    // 每行共享付款体系/供应商/采购日期，各自独立维护商品、数量、价格、收货与发货分配
+    const allItems = (f.items && f.items.length ? f.items : [{ product_name: f.product_name, sku: f.sku, asin: f.asin, qty: f.qty }]);
+    const items = draft ? allItems.filter(it => String(it.product_name || "").trim() || Number(it.qty) > 0) : allItems;
     // 草稿（KK 2026-12-04）：必填可以空着先存，方便诗琪/雪梅分几次填；正式保存才校验
     if (!draft) {
-      // 采购日期 / 付款体系 已从弹窗移除（默认建单当天 + 空），不再校验
-      if (!String(f.product_name).trim()) return alert("请填产品名称");
-      if (!f.qty || Number(f.qty) <= 0) return alert("数量必须大于 0");
-    } else if (!String(f.product_name || "").trim() && !(Number(f.qty) > 0)) {
-      return alert("草稿至少填个产品名称或数量，空白的没东西可存");
+      if (!items.length) return alert("请至少选一行商品");
+      for (let i = 0; i < items.length; i++) {
+        if (!String(items[i].product_name || "").trim()) return alert(`第 ${i + 1} 行：请从「商品信息以及平台 SKU 映射」里选择产品`);
+        if (!(Number(items[i].qty) > 0)) return alert(`第 ${i + 1} 行：数量必须大于 0`);
+      }
+    } else if (!items.length) {
+      return alert("草稿至少选个产品或填个数量，空白的没东西可存");
     }
     // 已生效的单被「存为草稿」等于收回流程，必须问一声
     if (draft && f.id && !f.is_draft &&
@@ -8438,11 +8525,9 @@ function Purchase() {
     // 草稿不取正式单号（正式保存时才在写库前补一个当天空闲号）
     const autoNo = draft ? (String(f.po_no || "").trim() || null)
       : (f.id ? (String(f.po_no || "").trim() || null) : null);
-    // 需求方（cd_promotion）只写「要什么 / 要多少 / 哪个店」，
-    // 价格类字段一律不进 payload —— insert 走默认 null，update 不覆盖雪梅已填的价
-    // 弹窗现在只管基础信息（价格/日期/备注都在行内改），所以价格字段整体不进 payload；
-    // 唯一例外：数量变了必须重算货款与总额，否则总额与件数对不上（KK 2026-12-04）
-    const qn = Number(f.qty) || 0;
+    // 需求方（cd_promotion）只写「要什么 / 要多少 / 哪个店」，价格类字段一律不进 payload
+    const it0 = items[0] || {};
+    const qn = Number(it0.qty) || 0;
     const upNow = (f.unit_price === "" || f.unit_price === null || f.unit_price === undefined) ? null : Number(f.unit_price);
     const qtyPatch = (!isRequester && f.id && upNow !== null && qn > 0)
       ? (() => {
@@ -8450,43 +8535,44 @@ function Purchase() {
           return { unit_price: upNow, goods_amount: g, total_amount: +(g + Number(f.freight || 0) + Number(f.tax_amount || 0)).toFixed(2) };
         })()
       : null;
-    // 草稿允许缺项 → 空字符串一律写 null，避免 date/numeric 报错
     const od = f.order_date || null;
-    const pname = String(f.product_name || "").trim() || null;
-    const qnum = Number(f.qty) > 0 ? Number(f.qty) : null;
-    const payload = isRequester ? {
-      po_no: autoNo,
+    const base = isRequester ? {
       order_date: od,
       store: f.store || null,
-      product_name: pname,
-      sku: f.sku || null,
-      asin: f.asin || null,
-      qty: qnum,
       arrive_date: f.arrive_date || null,
       note: f.note || null,
       is_draft: draft,
       requested_by: meEmail || null,
     } : {
-      po_no: autoNo,
       order_date: od,
       store: f.store || null,
       supplier: f.supplier || null,
       supplier_id: f.supplier_id || null,
-      product_name: pname,
-      sku: f.sku || null, asin: f.asin || null,
-      qty: qnum,
       currency: f.currency || "CNY",
       is_draft: draft,
-      ...(qtyPatch || {}),
       requested_by: f.requested_by || meEmail || null,
     };
+    const makeRow = (it) => ({
+      ...base,
+      product_name: String(it.product_name || "").trim() || null,
+      sku: it.sku || null,
+      asin: it.asin || null,
+      qty: Number(it.qty) > 0 ? Number(it.qty) : null,
+    });
     askPwd(async () => {
-      // 号为空（新建，或编辑的是历史遗留空号单）就在写库前补一个当天空闲号；草稿不取号
-      if (!payload.po_no && !draft) payload.po_no = await nextPoNo();
-      const { error } = f.id
-        ? await supabase.from("purchase_records").update(payload).eq("id", f.id)
-        : await supabase.from("purchase_records").insert(payload);
-      if (error) throw error;
+      if (f.id) {
+        // 编辑只改这一行（历史单/同号多行不影响其他行）
+        const { error } = await supabase.from("purchase_records")
+          .update({ ...makeRow(it0), ...(qtyPatch || {}) }).eq("id", f.id);
+        if (error) throw error;
+      } else {
+        // 新建多行共用同一个采购单号；号为空就在写库前补一个当天空闲号（草稿不取号）
+        let po = autoNo;
+        if (!po && !draft) po = await nextPoNo();
+        const payloads = items.map(it => ({ ...makeRow(it), po_no: po }));
+        const { error } = await supabase.from("purchase_records").insert(payloads);
+        if (error) throw error;
+      }
       setForm(null); await load();
     }, draft ? "存为草稿" : (f.id ? "修改采购单" : (isRequester ? "提交采购需求" : "新增采购单")));
   };
@@ -9330,10 +9416,43 @@ function Purchase() {
                     ))}
                   </select>
                 </div>}
-                <div><label style={lb}>产品名称 *</label><input value={form.product_name} onChange={e => setF("product_name", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>SKU</label><input value={form.sku} onChange={e => setF("sku", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>ASIN</label><input value={form.asin} onChange={e => setF("asin", e.target.value)} style={inp} /></div>
-                <div><label style={lb}>数量 *</label><input type="number" value={form.qty} onChange={e => setF("qty", e.target.value)} style={inp} /></div>
+              </div>
+
+              <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, marginTop: 14, marginBottom: 8 }}>
+                买什么 · 一单可下多个 SKU（商品必须从「商品信息以及平台 SKU 映射」里选）
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0,2.4fr) minmax(0,1.5fr) 96px 74px", gap: 8,
+                padding: "7px 8px", background: "#1f3a68", borderRadius: "6px 6px 0 0", fontSize: 11, color: "#fff", fontWeight: 600 }}>
+                <div>产品名称（输入前几个字模糊搜索）</div>
+                <div>库存 SKU</div>
+                <div>数量 *</div>
+                <div>平台映射</div>
+              </div>
+              <div style={{ border: `1px solid ${C.line}`, borderRadius: "0 0 6px 6px", padding: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+                {(form.items || []).map((it, idx) => (
+                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(0,2.4fr) minmax(0,1.5fr) 96px 74px", gap: 8, alignItems: "center" }}>
+                    <POProductPick item={it} opts={skuOpts}
+                      onChange={patch => setForm(f => ({ ...f, items: f.items.map((x, j) => j === idx ? { ...x, ...patch } : x) }))}
+                      canRemove={!form.id && (form.items || []).length > 1}
+                      onRemove={() => setForm(f => ({ ...f, items: f.items.filter((_, j) => j !== idx) }))} />
+                    <div title={it.sku || ""} style={{ fontSize: 11, color: it.sku ? C.brand : C.faint,
+                      fontFamily: "ui-monospace,Consolas,monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {it.sku || "选商品后带出"}
+                    </div>
+                    <input type="number" min="1" value={it.qty} placeholder="数量"
+                      onChange={e => setForm(f => ({ ...f, items: f.items.map((x, j) => j === idx ? { ...x, qty: e.target.value } : x) }))}
+                      style={inp} />
+                    <div style={{ fontSize: 10, color: it.asin ? C.brand : C.faint, textAlign: "center" }}>
+                      {it.asin ? "AMZ ✓" : "—"}
+                    </div>
+                  </div>
+                ))}
+                {!form.id && (
+                  <button type="button" onClick={() => setForm(f => ({ ...f, items: [...f.items, blankPOItem()] }))}
+                    style={{ ...btnO, alignSelf: "flex-start", color: C.brand, borderColor: C.brand + "66", fontWeight: 600 }}>
+                    ＋ 再加一个 SKU
+                  </button>
+                )}
               </div>
 
               {!isRequester && (
