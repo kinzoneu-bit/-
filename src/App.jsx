@@ -8032,6 +8032,13 @@ function OfficeExpense() {
 // 权限与 RLS 对齐: 采购单 admin/fr/黄丹/雪梅 · 付款 admin/fr/黄丹/夏蕾 · 批次 +诗琪 · 供应商 admin/fr/黄丹
 const PUR_PAY_LABEL = { unpaid: "未付", partial: "部分付", paid: "已付清" };
 const PUR_PAY_TONE = { unpaid: C.drop, partial: C.watch, paid: C.brand };
+// 采购申请人（KK 2027-01-01）：思琪 / 雪梅均可发起采购，弹窗记录具体申请人
+const PUR_APPLICANTS = ["思琪", "雪梅", "KK"];
+const PUR_APPLICANT_BY_EMAIL = {
+  "503279601@qq.com": "思琪",
+  "2990206556@qq.com": "雪梅",
+  "kinzon.eu@gmail.com": "KK",
+};
 const PUR_RECV_LABEL = { pending: "未到货", partial: "部分到", received: "已收齐", diff: "有差异" };
 const PUR_RECV_TONE = { pending: C.faint, partial: C.watch, received: C.brand, diff: C.drop };
 const PUR_SUP_LABEL = { pending: "待审核", active: "合作中", disabled: "停用" };
@@ -8527,6 +8534,7 @@ function Purchase() {
   const blankPOItem = () => ({ product_name: "", sku: "", asin: "", qty: "", map_id: null });
   const blankPO = () => ({
     id: null, po_no: genPoNo(), order_date: TODAY, store: "", supplier: "", supplier_id: "",
+    requested_by: PUR_APPLICANT_BY_EMAIL[meEmail] || "",
     product_name: "", sku: "", asin: "", qty: "", items: [blankPOItem()],
     unit_price: "", goods_amount: "",
     freight: "", tax_amount: "", total_amount: "", currency: "CNY",
@@ -8536,6 +8544,7 @@ function Purchase() {
     // 采购日期不再在弹窗显示 → 编辑时原样带回，空就是空，绝不能兜底成今天（会篡改历史日期）
     id: r.id, po_no: r.po_no || "", order_date: r.order_date ? String(r.order_date).slice(0, 10) : "", store: r.store || "",
     supplier: r.supplier || "", supplier_id: r.supplier_id || "",
+    requested_by: PUR_APPLICANT_BY_EMAIL[r.requested_by] || r.requested_by || "",
     product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "",
     items: [{ product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "", qty: r.qty ?? "",
       map_id: (skuOpts.find(x => x.product_name === r.product_name || (r.sku && x.warehouse_sku === r.sku)) || {}).id || null }],
@@ -8606,13 +8615,14 @@ function Purchase() {
         })()
       : null;
     const od = f.order_date || null;
+    const applicant = String(f.requested_by || "").trim() || PUR_APPLICANT_BY_EMAIL[meEmail] || meEmail || null;
     const base = isRequester ? {
       order_date: od,
       store: f.store || null,
       arrive_date: f.arrive_date || null,
       note: f.note || null,
       is_draft: draft,
-      requested_by: meEmail || null,
+      requested_by: applicant,
     } : {
       order_date: od,
       store: f.store || null,
@@ -8620,7 +8630,7 @@ function Purchase() {
       supplier_id: f.supplier_id || null,
       currency: f.currency || "CNY",
       is_draft: draft,
-      requested_by: f.requested_by || meEmail || null,
+      requested_by: applicant,
     };
     const makeRow = (it) => ({
       ...base,
@@ -9466,7 +9476,7 @@ function Purchase() {
             </div>
             <div style={{ padding: 18 }}>
               <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, marginBottom: 8 }}>归谁 / 买什么</div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: isRequester ? "minmax(0, 1fr)" : "repeat(2, 1fr)", gap: 10 }}>
                 {!isRequester && (
                   <div>
                     <label style={lb}>采购单号 <span style={{ color: C.faint, fontSize: 10 }}>提交时自动生成</span></label>
@@ -9477,18 +9487,16 @@ function Purchase() {
                 )}
                 {/* 采购日期 / 付款体系 两格已去掉（KK 2026-12-04）：
                     采购日期默认建单当天、付款体系默认空，两者都在列表展开行里改，弹窗不再出现 */}
-                {!isRequester && <div><label style={lb}>供应商</label>
-                  <select value={form.supplier_id || ""} onChange={e => {
-                    const id = e.target.value;
-                    const hit = supList.find(x => x.id === id);
-                    setForm(f => ({ ...f, supplier_id: id, supplier: hit ? hit.name : f.supplier }));
-                  }} style={inp}>
+                {/* 供应商下拉已删（KK 2027-01-01）；改为「采购申请人」，思琪 / 雪梅均可发起 */}
+                <div>
+                  <label style={lb}>采购申请人</label>
+                  <select value={form.requested_by || ""} onChange={e => setF("requested_by", e.target.value)} style={inp}>
                     <option value="">未指定</option>
-                    {supList.filter(s => s.status === "active" || s.id === form.supplier_id).map(s => (
-                      <option key={s.id} value={s.id}>{s.name}{s.status !== "active" ? `（${PUR_SUP_LABEL[s.status] || s.status}）` : ""}</option>
+                    {Array.from(new Set([...PUR_APPLICANTS, form.requested_by].filter(Boolean))).map(n => (
+                      <option key={n} value={n}>{n}</option>
                     ))}
                   </select>
-                </div>}
+                </div>
               </div>
 
               <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, marginTop: 14, marginBottom: 8 }}>
