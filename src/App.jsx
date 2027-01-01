@@ -8043,76 +8043,90 @@ const purMoney = (v) => (v === null || v === undefined || v === "" ? "—" : Num
 // 采购单展开行内联编辑（KK 2026-12-04）：
 // 价格 / 日期 / 备注三块从弹窗搬到这里，改完点「保存」直接写这张单，不用再开弹窗。
 // 口径：货款 = 采购单价 × 数量 → 总额 = 货款 + 运费 + 税费 → 折合单价 = 总额 ÷ 数量。
-// 采购商品选择（KK 2027-01-01）：只能从「商品信息以及平台 SKU 映射」里选，
-// 输入前几个字模糊搜索（产品名 / 库存SKU / ASIN / CD ID / Mano EAN / 条码），选中后自动带出库存SKU与ASIN
+// 采购商品选择（KK 2027-01-01 建，18:40 改双向）：
+// 产品名称 / 库存 SKU 两个都能直接输入，任意填一个即精确匹配档案并自动带出另一个；
+// 也可模糊搜索下拉点选；不再单独显示「平台映射」列
+const PO_SKU_FIELDS = ["product_name", "warehouse_sku", "amazon_asin", "cd_id", "mano_ean", "barcode"];
+const poSkuOf = (o) => o.warehouse_sku || o.cd_id || o.mano_ean || "";
+const poArchMatch = (opts, val) => {
+  const v = String(val || "").trim().toLowerCase();
+  if (!v) return null;
+  return opts.find(o => String(o.product_name || "").trim().toLowerCase() === v)
+    || opts.find(o => String(o.warehouse_sku || "").trim().toLowerCase() === v)
+    || opts.find(o => PO_SKU_FIELDS.some(f => String(o[f] || "").trim().toLowerCase() === v)) || null;
+};
 function POProductPick({ item, opts, onChange, canRemove, onRemove }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState(item.product_name || "");
+  const [active, setActive] = useState("");   // "name" | "sku" | ""
   const box = useRef(null);
-  useEffect(() => { setQ(item.product_name || ""); }, [item.product_name]); // eslint-disable-line
   useEffect(() => {
-    const h = (e) => { if (box.current && !box.current.contains(e.target)) setOpen(false); };
+    const h = (e) => { if (box.current && !box.current.contains(e.target)) setActive(""); };
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
   }, []);
-  const kw = q.trim().toLowerCase();
+  const kw = String(active === "sku" ? (item.sku || "") : (item.product_name || "")).trim().toLowerCase();
   const list = (kw
-    ? opts.filter(o => [o.product_name, o.warehouse_sku, o.amazon_asin, o.cd_id, o.mano_ean, o.barcode]
-      .some(v => String(v || "").toLowerCase().includes(kw)))
+    ? opts.filter(o => PO_SKU_FIELDS.some(f => String(o[f] || "").toLowerCase().includes(kw)))
     : opts).slice(0, 40);
   const pick = (o) => {
-    onChange({
-      product_name: o.product_name || "",
-      sku: o.warehouse_sku || o.cd_id || o.mano_ean || "",
-      asin: o.amazon_asin || "",
-      map_id: o.id,
-    });
-    setQ(o.product_name || "");
-    setOpen(false);
+    onChange({ product_name: o.product_name || "", sku: poSkuOf(o), asin: o.amazon_asin || "", map_id: o.id });
+    setActive("");
   };
-  const mi = { width: "100%", boxSizing: "border-box", padding: "7px 9px", background: C.bg,
-    border: `1px solid ${open ? C.brand : C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" };
-  return (
-    <div ref={box} style={{ position: "relative" }}>
-      <div style={{ display: "flex", gap: 4 }}>
-        <input value={q} placeholder="输入前几个字搜索商品档案…"
-          onFocus={() => setOpen(true)}
-          onChange={e => {
-            setQ(e.target.value); setOpen(true);
-            // 只要手动改了字，就清掉已选商品，强制必须从档案点选
-            if (e.target.value !== item.product_name) onChange({ product_name: "", sku: "", asin: "", map_id: null });
-          }}
-          style={mi} />
-        {canRemove && <button type="button" onClick={onRemove} title="删除这一行"
-          style={{ padding: "0 8px", borderRadius: 6, border: `1px solid ${C.line}`, background: "transparent", color: C.drop, cursor: "pointer", fontSize: 13 }}>✕</button>}
+  const edit = (field, v) => {
+    const hit = poArchMatch(opts, v);
+    const next = field === "name"
+      ? { product_name: v, sku: hit ? poSkuOf(hit) : "", asin: hit ? (hit.amazon_asin || "") : "", map_id: hit ? hit.id : null }
+      : { sku: v, product_name: hit ? (hit.product_name || "") : "", asin: hit ? (hit.amazon_asin || "") : "", map_id: hit ? hit.id : null };
+    onChange(next);
+    setActive(field);
+  };
+  const mi = (on) => ({ width: "100%", boxSizing: "border-box", padding: "7px 9px", background: C.bg,
+    border: `1px solid ${on ? C.brand : C.line}`, borderRadius: 6, color: C.ink, fontSize: 12, outline: "none" });
+  const drop = (left) => active && (
+    <div style={{ position: "absolute", top: "100%", left, width: 380, maxHeight: 280, overflowY: "auto",
+      zIndex: 200, marginTop: 4, background: C.panel2, border: `1px solid ${C.brand}77`, borderRadius: 8,
+      boxShadow: "0 8px 26px #0009" }}>
+      <div style={{ padding: "6px 10px", fontSize: 10.5, color: C.faint, borderBottom: `1px solid ${C.line}` }}>
+        商品档案 · {list.length} 条可选（点一条自动补齐产品名与库存 SKU）
       </div>
-      {open && (
-        <div style={{ position: "absolute", top: "100%", left: 0, width: 380, maxHeight: 280, overflowY: "auto",
-          zIndex: 200, marginTop: 4, background: C.panel2, border: `1px solid ${C.brand}77`, borderRadius: 8,
-          boxShadow: "0 8px 26px #0009" }}>
-          <div style={{ padding: "6px 10px", fontSize: 10.5, color: C.faint, borderBottom: `1px solid ${C.line}` }}>
-            商品信息以及平台 SKU 映射 · {list.length} 条可选
+      {list.map(o => (
+        <div key={o.id} onMouseDown={e => e.preventDefault()} onClick={() => pick(o)}
+          style={{ padding: "7px 10px", cursor: "pointer", borderBottom: `1px solid ${C.line}66`,
+            background: o.id === item.map_id ? C.brand + "1a" : "transparent" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: C.ink }}>{o.product_name || "未命名"}</span>
+            <span style={{ marginLeft: "auto", fontSize: 10.5, color: C.brand, fontFamily: "ui-monospace,Consolas,monospace" }}>
+              {poSkuOf(o) || "—"}
+            </span>
           </div>
-          {list.map(o => (
-            <div key={o.id} onMouseDown={e => e.preventDefault()} onClick={() => pick(o)}
-              style={{ padding: "7px 10px", cursor: "pointer", borderBottom: `1px solid ${C.line}66`,
-                background: o.id === item.map_id ? C.brand + "1a" : "transparent" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 600, color: C.ink }}>{o.product_name || "未命名"}</span>
-                <span style={{ marginLeft: "auto", fontSize: 10.5, color: C.brand, fontFamily: "ui-monospace,Consolas,monospace" }}>
-                  {o.warehouse_sku || o.cd_id || o.mano_ean || "—"}
-                </span>
-              </div>
-              <div style={{ fontSize: 10, color: C.faint, marginTop: 2 }}>
-                {[o.amazon_asin ? "AMZ " + o.amazon_asin : "", o.cd_id ? "CD " + o.cd_id : "", o.mano_ean ? "MM " + o.mano_ean : ""]
-                  .filter(Boolean).join(" · ") || "无平台映射"}
-              </div>
-            </div>
-          ))}
-          {!list.length && <div style={{ padding: "18px 10px", textAlign: "center", color: C.faint, fontSize: 11.5 }}>没有匹配的商品，请先去「商品信息以及平台 SKU 映射」建档</div>}
+          <div style={{ fontSize: 10, color: C.faint, marginTop: 2 }}>
+            {[o.amazon_asin ? "AMZ " + o.amazon_asin : "", o.cd_id ? "CD " + o.cd_id : "", o.mano_ean ? "MM " + o.mano_ean : ""]
+              .filter(Boolean).join(" · ") || "无平台映射"}
+          </div>
         </div>
-      )}
+      ))}
+      {!list.length && <div style={{ padding: "18px 10px", textAlign: "center", color: C.faint, fontSize: 11.5 }}>没有匹配的商品，请先去「商品信息以及平台 SKU 映射」建档</div>}
     </div>
+  );
+  return (
+    <>
+      <div style={{ position: "relative" }}>
+        <input value={item.product_name || ""} placeholder="填产品名搜索 / 自动带出 SKU"
+          onFocus={() => setActive("name")}
+          onChange={e => edit("name", e.target.value)}
+          style={mi(active === "name")} />
+        {active === "name" && drop(0)}
+      </div>
+      <div ref={box} style={{ position: "relative", display: "flex", gap: 4, alignItems: "center" }}>
+        <input value={item.sku || ""} placeholder="填库存 SKU / 自动带出产品名"
+          onFocus={() => setActive("sku")}
+          onChange={e => edit("sku", e.target.value)}
+          style={{ ...mi(active === "sku"), fontFamily: "ui-monospace,Consolas,monospace" }} />
+        {active === "sku" && drop(0)}
+        {canRemove && <button type="button" onClick={onRemove} title="删除这一行"
+          style={{ padding: "0 7px", borderRadius: 6, border: `1px solid ${C.line}`, background: "transparent",
+            color: C.drop, cursor: "pointer", fontSize: 13, flexShrink: 0 }}>✕</button>}
+      </div>
+    </>
   );
 }
 
@@ -8524,7 +8538,7 @@ function Purchase() {
     supplier: r.supplier || "", supplier_id: r.supplier_id || "",
     product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "",
     items: [{ product_name: r.product_name || "", sku: r.sku || "", asin: r.asin || "", qty: r.qty ?? "",
-      map_id: (skuOpts.find(x => x.product_name === r.product_name) || {}).id || null }],
+      map_id: (skuOpts.find(x => x.product_name === r.product_name || (r.sku && x.warehouse_sku === r.sku)) || {}).id || null }],
     qty: r.qty ?? "", unit_price: r.unit_price ?? "", goods_amount: r.goods_amount ?? "",
     freight: r.freight ?? "", tax_amount: r.tax_amount ?? "", total_amount: r.total_amount ?? "",
     currency: r.currency || "CNY", pay_terms: r.pay_terms || "",
@@ -8562,16 +8576,18 @@ function Purchase() {
     // 一单多 SKU（KK 2027-01-01）：同一个 po_no 下写多行 purchase_records，
     // 每行共享付款体系/供应商/采购日期，各自独立维护商品、数量、价格、收货与发货分配
     const allItems = (f.items && f.items.length ? f.items : [{ product_name: f.product_name, sku: f.sku, asin: f.asin, qty: f.qty }]);
-    const items = draft ? allItems.filter(it => String(it.product_name || "").trim() || Number(it.qty) > 0) : allItems;
+    const items = draft ? allItems.filter(it => String(it.product_name || "").trim() || String(it.sku || "").trim() || Number(it.qty) > 0) : allItems;
     // 草稿（KK 2026-12-04）：必填可以空着先存，方便诗琪/雪梅分几次填；正式保存才校验
+    // 产品名称 / 库存 SKU 任填一个即可（KK 2027-01-01 双向互带）
     if (!draft) {
       if (!items.length) return alert("请至少选一行商品");
       for (let i = 0; i < items.length; i++) {
-        if (!String(items[i].product_name || "").trim()) return alert(`第 ${i + 1} 行：请从「商品信息以及平台 SKU 映射」里选择产品`);
+        if (!String(items[i].product_name || "").trim() && !String(items[i].sku || "").trim())
+          return alert(`第 ${i + 1} 行：请填产品名称或库存 SKU`);
         if (!(Number(items[i].qty) > 0)) return alert(`第 ${i + 1} 行：数量必须大于 0`);
       }
     } else if (!items.length) {
-      return alert("草稿至少选个产品或填个数量，空白的没东西可存");
+      return alert("草稿至少填个产品名称、库存 SKU 或数量，空白的没东西可存");
     }
     // 已生效的单被「存为草稿」等于收回流程，必须问一声
     if (draft && f.id && !f.is_draft &&
@@ -9476,32 +9492,24 @@ function Purchase() {
               </div>
 
               <div style={{ fontSize: 11, color: C.brand, fontWeight: 700, marginTop: 14, marginBottom: 8 }}>
-                买什么 · 一单可下多个 SKU（商品必须从「商品信息以及平台 SKU 映射」里选）
+                买什么 · 一单可下多个 SKU（产品名称 / 库存 SKU 任填一个即自动带出另一个，均来自商品档案）
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(0,2.4fr) minmax(0,1.5fr) 96px 74px", gap: 8,
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0,2.4fr) minmax(0,1.5fr) 96px", gap: 8,
                 padding: "7px 8px", background: "#1f3a68", borderRadius: "6px 6px 0 0", fontSize: 11, color: "#fff", fontWeight: 600 }}>
-                <div>产品名称（输入前几个字模糊搜索）</div>
+                <div>产品名称</div>
                 <div>库存 SKU</div>
                 <div>数量 *</div>
-                <div>平台映射</div>
               </div>
               <div style={{ border: `1px solid ${C.line}`, borderRadius: "0 0 6px 6px", padding: 8, display: "flex", flexDirection: "column", gap: 8 }}>
                 {(form.items || []).map((it, idx) => (
-                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(0,2.4fr) minmax(0,1.5fr) 96px 74px", gap: 8, alignItems: "center" }}>
+                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(0,2.4fr) minmax(0,1.5fr) 96px", gap: 8, alignItems: "center" }}>
                     <POProductPick item={it} opts={skuOpts}
                       onChange={patch => setForm(f => ({ ...f, items: f.items.map((x, j) => j === idx ? { ...x, ...patch } : x) }))}
                       canRemove={!form.id && (form.items || []).length > 1}
                       onRemove={() => setForm(f => ({ ...f, items: f.items.filter((_, j) => j !== idx) }))} />
-                    <div title={it.sku || ""} style={{ fontSize: 11, color: it.sku ? C.brand : C.faint,
-                      fontFamily: "ui-monospace,Consolas,monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {it.sku || "选商品后带出"}
-                    </div>
                     <input type="number" min="1" value={it.qty} placeholder="数量"
                       onChange={e => setForm(f => ({ ...f, items: f.items.map((x, j) => j === idx ? { ...x, qty: e.target.value } : x) }))}
                       style={inp} />
-                    <div style={{ fontSize: 10, color: it.asin ? C.brand : C.faint, textAlign: "center" }}>
-                      {it.asin ? "AMZ ✓" : "—"}
-                    </div>
                   </div>
                 ))}
                 {!form.id && (
