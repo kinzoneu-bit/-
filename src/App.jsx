@@ -8870,7 +8870,9 @@ function Purchase() {
   const needRecv = (r) => !isDraft(r) && (r.receive_status || "pending") !== "received";
 
   // 采购数量 − 已分配批次合计 = 在库（还没分给平台/店铺的货）— KK 2026-11-28
-  const inStockOf = (r) => Math.max(0, Number(r.qty || 0) - Number(r.ship_qty || 0));
+  // 剩余库存（KK 2027-01-01 定版）：必须入库之后才能待分配
+  // = min(已收数量, 采购数量) − 已分配；没入库（received_qty 空/0）就是 0，防止未入库先分配
+  const inStockOf = (r) => Math.max(0, Math.min(Number(r.qty || 0), Number(r.received_qty || 0)) - Number(r.ship_qty || 0));
 
   // base = 只受「店铺 + 关键词」影响，统计栏数字跟着店铺走，但不被三态筛选带跑
   const base = rows.filter(r => {
@@ -8999,7 +9001,7 @@ function Purchase() {
               ["待付款", `${nPay} 单`, nPay ? C.drop : C.brand, "pay", `未付 ¥${purMoney(sumUnpaid)}`],
               ["待入库", `${nRecv} 单`, nRecv ? C.watch : C.brand, "recv", `未到 ${qtyNotIn} 件`],
               ["已收", `${realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0)} / ${realBase.reduce((a, r) => a + Number(r.qty || 0), 0)} 件`, realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0) < realBase.reduce((a, r) => a + Number(r.qty || 0), 0) ? C.watch : C.brand, "part", "已收到 / 采购数"],
-              ["剩余库存", `${realBase.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "left", "已采购未分配"],
+              ["剩余库存", `${realBase.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "left", "已入库未分配"],
             ].map(([l, v, c, q, sub]) => {
               const on = q && quick === q;
               return (
@@ -9021,7 +9023,7 @@ function Purchase() {
           {quick && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, fontSize: 11.5, color: C.sub }}>
               <span>
-                当前只看「{quick === "order" ? "待采购" : quick === "pay" ? "待付款" : quick === "recv" ? "待入库" : quick === "draft" ? "草稿" : quick === "part" ? "已收（已收未齐）" : "有剩余库存（已采购未分配）"}」
+                当前只看「{quick === "order" ? "待采购" : quick === "pay" ? "待付款" : quick === "recv" ? "待入库" : quick === "draft" ? "草稿" : quick === "part" ? "已收（已收未齐）" : "有剩余库存（已入库未分配）"}」
                 · {view.length} 单
               </span>
               <span onClick={() => setQuick("")} style={{ cursor: "pointer", color: C.brand, fontWeight: 600 }}>取消</span>
@@ -9151,15 +9153,17 @@ function Purchase() {
                             <div style={{ fontSize: 10, color: C.faint, marginTop: 3, whiteSpace: "nowrap" }}>已全部分配</div>
                           ) : null}
                         </div>
-                        {/* 剩余库存 = 采购数量 − 已分配（KK 2026-11-28）：蓝色单独一列，
-                            为 0 就不给「再发一批」，防超发；2027-01-01 与「分配」列换序，放在分配后面 */}
+                        {/* 剩余库存 = min(已收数量, 采购数量) − 已分配（KK 2027-01-01：入库后才能待分配）：
+                            为 0 就不给「再发一批」，防超发、防未入库先分配 */}
                         <div style={{ ...td, textAlign: "center" }}>
                           <span style={{ fontSize: 13, fontWeight: 700, color: inStockOf(r) > 0 ? C.de : C.faint }}>
                             {inStockOf(r)}
                           </span>
                           <span style={{ fontSize: 10, color: C.faint, marginLeft: 1 }}>件</span>
                           {inStockOf(r) === 0 && (
-                            <div style={{ fontSize: 9.5, color: C.faint, marginTop: -1 }}>已发完</div>
+                            <div style={{ fontSize: 9.5, color: C.faint, marginTop: -1 }}>
+                              {Number(r.received_qty || 0) <= 0 ? "未入库" : "已发完"}
+                            </div>
                           )}
                         </div>
                         <div style={{ ...td, textAlign: "center", borderRight: "none" }} onClick={e => e.stopPropagation()}>
@@ -9281,11 +9285,13 @@ function Purchase() {
                                     <div onClick={() => openBat(r)}
                                       style={{ padding: "10px 10px", fontSize: 11.5, color: C.brand, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
                                       <span style={{ border: `1px dashed ${C.brand}88`, borderRadius: 5, padding: "3px 10px", fontWeight: 600 }}>+ 点这里填写发货分配</span>
-                                      <span style={{ color: C.faint }}>整单 {inStockOf(r)} 件都是剩余库存，没分出去之前不计入任何平台</span>
+                                      <span style={{ color: C.faint }}>已入库 {inStockOf(r)} 件可分配，没分出去之前不计入任何平台</span>
                                     </div>
                                   ) : (
                                     <div style={{ padding: "12px 10px", fontSize: 11.5, color: C.faint }}>
-                                      暂未分配 · 全部 {inStockOf(r)} 件都是剩余库存
+                                      {Number(r.received_qty || 0) <= 0
+                                        ? "还没入库 —— 在「收货 · 质检」格录入收货后才能分配发货"
+                                        : `暂未分配 · 已入库 ${inStockOf(r)} 件都是剩余库存`}
                                     </div>
                                   )
                                 )}
