@@ -8150,33 +8150,59 @@ function POReceiptCell({ r, canEdit, onSubmit }) {
     } finally { setBusy(false); }
   };
 
-  const mi = {
-    width: "100%", boxSizing: "border-box", padding: "1px 3px", fontSize: 10, lineHeight: "14px",
-    color: C.ink, background: C.bg, border: `1px solid ${dirty ? C.watch : C.line}`, borderRadius: 4,
-    outline: "none", colorScheme: "dark",
+  const entered = !!(d.date || d.good !== "" || d.diff !== "" || d.qc !== "");
+  const statusTone = !entered ? C.faint : qcN > 0 || diffN > 0 ? C.drop : (delta === 0 && recvN === q) ? C.brand : C.watch;
+  const statusTxt = !entered ? `应到 ${q} 件`
+    : busy ? "保存中…"
+    : qcN > 0 ? `实收 ${recvN}/${q} · 质检${qcN}`
+    : delta !== 0 ? `实收 ${recvN}/${q} · ${delta > 0 ? "少" + delta : "多" + (-delta)}`
+    : `实收 ${recvN}/${q} · 已齐`;
+  const cardStyle = {
+    background: C.panel, border: `1px solid ${dirty ? C.watch : C.line}`, borderRadius: 8,
+    padding: "6px 7px", boxShadow: dirty ? `0 0 0 2px ${C.watch}22` : "0 1px 2px rgba(24,34,46,.04)",
   };
-  const fillRow = (k, label, color, tip) => (
-    <div style={{ display: "flex", alignItems: "center", gap: 3, marginTop: 2 }}>
-      <span style={{ fontSize: 9.5, color, fontWeight: 700, width: 26, flexShrink: 0 }} title={tip}>{label}</span>
-      <input type="number" min="0" step="1" value={d[k]} title={tip}
+  const dot = (color) => <span style={{ width: 5, height: 5, borderRadius: "50%", background: color, flexShrink: 0 }} />;
+  const calIcon = (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke={C.sub} strokeWidth="1.5" style={{ flexShrink: 0 }}>
+      <rect x="2" y="3.5" width="12" height="10.5" rx="2" /><path d="M5 2v3M11 2v3M2 7h12" />
+    </svg>
+  );
+  const qcRow = (k, label, color, tip) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 4 }}>
+      {dot(color)}
+      <span style={{ fontSize: 10, color: C.sub, fontWeight: 600, width: 24, flexShrink: 0 }} title={tip}>{label}</span>
+      <input type="number" min="0" step="1" placeholder="0" value={d[k]} title={tip}
         onChange={e => setD(x => ({ ...x, [k]: e.target.value }))}
         onKeyDown={e => { if (e.key === "Enter") commit(); }}
-        style={{ ...mi, width: 46, flexShrink: 0, textAlign: "center", fontWeight: 700, color }} />
-      <span style={{ fontSize: 9, color: C.faint, whiteSpace: "nowrap" }}>{tip}</span>
+        style={{ width: 48, flexShrink: 0, padding: "2px 5px", boxSizing: "border-box", textAlign: "right",
+          fontSize: 11, fontWeight: 700, color, background: color + "0d", border: `1px solid ${color}38`,
+          borderRadius: 5, outline: "none" }} />
+      <span style={{ fontSize: 9, color: C.faint }}>件</span>
     </div>
   );
 
   if (!canEdit) {
     const rst = r.receive_status || "pending";
+    const rv = r.received_qty ?? 0;
     return (
-      <div style={{ padding: "5px 7px", textAlign: "center", borderRight: `1px solid ${C.line}` }}
-        title={r.warehouse_in_date ? `入库日 ${r.warehouse_in_date}` : "还没入库"}>
-        <span style={{ fontSize: 10.5, fontWeight: 700, color: PUR_RECV_TONE[rst] || C.sub }}>{PUR_RECV_LABEL[rst] || rst}</span>
-        <div style={{ fontSize: 10, color: C.faint, marginTop: 1 }}>{r.warehouse_in_date || "未入库"}</div>
-        <div style={{ fontSize: 10, color: C.brand, marginTop: 2 }}>良品 {r.good_qty ?? 0}</div>
-        <div style={{ fontSize: 10, color: C.watch }}>差异 {r.diff_qty ?? 0}</div>
-        <div style={{ fontSize: 10, color: C.drop }}>质检 {r.damaged_qty ?? 0}</div>
-        <div style={{ fontSize: 9.5, color: C.faint, marginTop: 1 }}>实收 {r.received_qty ?? 0}/{q}</div>
+      <div style={{ padding: "5px 6px", borderRight: `1px solid ${C.line}` }}>
+        <div style={cardStyle}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: PUR_RECV_TONE[rst] || C.sub }}>{PUR_RECV_LABEL[rst] || rst}</span>
+            <span style={{ fontSize: 9.5, color: C.faint }}>{r.warehouse_in_date ? String(r.warehouse_in_date).slice(5) : "未入库"}</span>
+          </div>
+          <div style={{ height: 1, background: C.line, margin: "5px 0" }} />
+          {[["良品", r.good_qty ?? 0, C.brand], ["差异", r.diff_qty ?? 0, C.watch], ["质检", r.damaged_qty ?? 0, C.drop]]
+            .map(([l, v, col]) => (
+              <div key={l} style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 4 }}>
+                {dot(col)}
+                <span style={{ fontSize: 10, color: C.sub, fontWeight: 600, width: 24 }}>{l}</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: v > 0 ? col : C.faint }}>{v} <span style={{ fontSize: 9, fontWeight: 400 }}>件</span></span>
+              </div>
+            ))}
+          <div style={{ marginTop: 6, padding: "2px 6px", borderRadius: 5, background: C.bg, color: C.faint,
+            fontSize: 9.5, fontWeight: 600, textAlign: "center" }}>实收 {rv}/{q}</div>
+        </div>
       </div>
     );
   }
@@ -8188,16 +8214,25 @@ function POReceiptCell({ r, canEdit, onSubmit }) {
         if (next && box.current && box.current.contains(next)) return;   // 还在这一格里，不算离开
         commit();
       }}
-      style={{ padding: "3px 5px", borderRight: `1px solid ${C.line}`, background: dirty ? C.watch + "0d" : "transparent" }}>
-      <input type="date" value={d.date} title="入库日期（留空 = 还没入库）"
-        onChange={e => setD(x => ({ ...x, date: e.target.value }))}
-        onKeyDown={e => { if (e.key === "Enter") commit(); }}
-        style={mi} />
-      {fillRow("good", "良品", C.brand, "没问题")}
-      {fillRow("diff", "差异", C.watch, delta > 0 ? `少${delta}件` : delta < 0 ? `多${-delta}件` : "数量不符")}
-      {fillRow("qc", "质检", C.drop, "破损/不良")}
-      <div style={{ fontSize: 9, color: tone, marginTop: 2, textAlign: "right", whiteSpace: "nowrap" }}>
-        实收 {recvN}/{q}{busy ? " ·存" : delta !== 0 ? ` · ${delta > 0 ? "少" + delta : "多" + (-delta)}` : " · 齐"}
+      style={{ padding: "5px 6px", borderRight: `1px solid ${C.line}` }}>
+      <div style={cardStyle}>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {calIcon}
+          <input type="date" value={d.date} title="入库日期（留空 = 还没入库）"
+            onChange={e => setD(x => ({ ...x, date: e.target.value }))}
+            onKeyDown={e => { if (e.key === "Enter") commit(); }}
+            style={{ flex: 1, minWidth: 0, padding: "2px 4px", boxSizing: "border-box", fontSize: 10.5,
+              color: C.ink, background: C.panel2, border: `1px solid ${C.line}`, borderRadius: 5, outline: "none", colorScheme: "light" }} />
+        </div>
+        <div style={{ height: 1, background: C.line, margin: "5px 0" }} />
+        {qcRow("good", "良品", C.brand, "没问题、可直接入库")}
+        {qcRow("diff", "差异", C.watch, "数量不符：少件 / 多发 / 错发")}
+        {qcRow("qc", "质检", C.drop, "破损 / 不良等质检问题")}
+        <div title="实收 = 良品 + 质检问题；差异为与采购数的差额"
+          style={{ marginTop: 6, padding: "2px 6px", borderRadius: 5, background: statusTone + "12",
+            color: statusTone, fontSize: 9.5, fontWeight: 700, textAlign: "center", whiteSpace: "nowrap" }}>
+          {statusTxt}
+        </div>
       </div>
     </div>
   );
