@@ -8116,29 +8116,36 @@ function POProductPick({ item, opts, onChange, canRemove, onRemove }) {
   );
 }
 
-// 收货单元格（KK 2026-12-04）：不再塞进展开页，行内两个输入 = 入库日期 + 收到数量；
-// 改完点走（同一格里跳另一输入不算离开）→ 弹密码 → 一次写入 warehouse_in_date / received_qty / receive_status
+// 收货单元格（KK 2026-12-04 建，2027-01-01 扩成三项质检拆分）：
+// 行内 4 个输入 = 入库日期 + 良品（没问题）+ 数量差异 + 质检问题；
+// 改完点走（同一格里跳另一输入不算离开）→ 弹密码 → 一次写入。
+// 口径：实收 received_qty = 良品 good_qty + 质检问题 damaged_qty；差异 diff_qty = 与采购数差额（少件/多发/错发）
 function POReceiptCell({ r, canEdit, onSubmit }) {
   const q = Number(r.qty || 0);
   const snap = () => ({
     date: r.warehouse_in_date ? String(r.warehouse_in_date).slice(0, 10) : "",
-    qty: r.received_qty === null || r.received_qty === undefined ? "" : String(r.received_qty),
+    good: r.good_qty === null || r.good_qty === undefined ? "" : String(r.good_qty),
+    diff: r.diff_qty === null || r.diff_qty === undefined ? "" : String(r.diff_qty),
+    qc: r.damaged_qty === null || r.damaged_qty === undefined ? "" : String(r.damaged_qty),
   });
   const [d, setD] = useState(snap);
   const [busy, setBusy] = useState(false);
   const box = useRef(null);
-  const key = `${r.id}|${r.warehouse_in_date || ""}|${r.received_qty ?? ""}`;
+  const key = `${r.id}|${r.warehouse_in_date || ""}|${r.good_qty ?? ""}|${r.diff_qty ?? ""}|${r.damaged_qty ?? ""}`;
   useEffect(() => { setD(snap()); }, [key]);   // eslint-disable-line
   const base = snap();
-  const dirty = base.date !== d.date || base.qty !== d.qty;
-  const recvN = d.qty === "" ? 0 : Number(d.qty) || 0;
-  const tone = recvN <= 0 ? C.faint : recvN < q ? C.watch : recvN === q ? C.brand : C.drop;
+  const dirty = base.date !== d.date || base.good !== d.good || base.diff !== d.diff || base.qc !== d.qc;
+  const num = s => (s === "" ? 0 : Math.max(0, Math.floor(Number(s) || 0)));
+  const goodN = num(d.good), diffN = num(d.diff), qcN = num(d.qc);
+  const recvN = goodN + qcN;
+  const delta = q - recvN;   // >0 少件，<0 多发
+  const tone = recvN <= 0 ? C.faint : diffN > 0 || qcN > 0 || delta !== 0 ? C.drop : recvN === q ? C.brand : C.watch;
 
   const commit = async () => {
     if (!dirty || busy) return;
     setBusy(true);
     try {
-      const ok = await onSubmit(r, { date: d.date, qty: d.qty });
+      const ok = await onSubmit(r, { date: d.date, good: d.good, diff: d.diff, qc: d.qc });
       if (!ok) setD(snap());   // 密码取消 / 写库失败 → 回滚成库里的值
     } finally { setBusy(false); }
   };
@@ -8148,6 +8155,16 @@ function POReceiptCell({ r, canEdit, onSubmit }) {
     color: C.ink, background: C.bg, border: `1px solid ${dirty ? C.watch : C.line}`, borderRadius: 4,
     outline: "none", colorScheme: "dark",
   };
+  const fillRow = (k, label, color, tip) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 3, marginTop: 2 }}>
+      <span style={{ fontSize: 9.5, color, fontWeight: 700, width: 26, flexShrink: 0 }} title={tip}>{label}</span>
+      <input type="number" min="0" step="1" value={d[k]} title={tip}
+        onChange={e => setD(x => ({ ...x, [k]: e.target.value }))}
+        onKeyDown={e => { if (e.key === "Enter") commit(); }}
+        style={{ ...mi, width: 46, flexShrink: 0, textAlign: "center", fontWeight: 700, color }} />
+      <span style={{ fontSize: 9, color: C.faint, whiteSpace: "nowrap" }}>{tip}</span>
+    </div>
+  );
 
   if (!canEdit) {
     const rst = r.receive_status || "pending";
@@ -8155,9 +8172,11 @@ function POReceiptCell({ r, canEdit, onSubmit }) {
       <div style={{ padding: "5px 7px", textAlign: "center", borderRight: `1px solid ${C.line}` }}
         title={r.warehouse_in_date ? `入库日 ${r.warehouse_in_date}` : "还没入库"}>
         <span style={{ fontSize: 10.5, fontWeight: 700, color: PUR_RECV_TONE[rst] || C.sub }}>{PUR_RECV_LABEL[rst] || rst}</span>
-        <div style={{ fontSize: 10.5, color: C.faint, marginTop: 1 }}>
-          {r.received_qty ?? 0}/{q}{Number(r.damaged_qty) > 0 ? ` · 破损${r.damaged_qty}` : ""}
-        </div>
+        <div style={{ fontSize: 10, color: C.faint, marginTop: 1 }}>{r.warehouse_in_date || "未入库"}</div>
+        <div style={{ fontSize: 10, color: C.brand, marginTop: 2 }}>良品 {r.good_qty ?? 0}</div>
+        <div style={{ fontSize: 10, color: C.watch }}>差异 {r.diff_qty ?? 0}</div>
+        <div style={{ fontSize: 10, color: C.drop }}>质检 {r.damaged_qty ?? 0}</div>
+        <div style={{ fontSize: 9.5, color: C.faint, marginTop: 1 }}>实收 {r.received_qty ?? 0}/{q}</div>
       </div>
     );
   }
@@ -8169,19 +8188,16 @@ function POReceiptCell({ r, canEdit, onSubmit }) {
         if (next && box.current && box.current.contains(next)) return;   // 还在这一格里，不算离开
         commit();
       }}
-      style={{ padding: "3px 4px", borderRight: `1px solid ${C.line}`, background: dirty ? C.watch + "0d" : "transparent" }}>
+      style={{ padding: "3px 5px", borderRight: `1px solid ${C.line}`, background: dirty ? C.watch + "0d" : "transparent" }}>
       <input type="date" value={d.date} title="入库日期（留空 = 还没入库）"
         onChange={e => setD(x => ({ ...x, date: e.target.value }))}
         onKeyDown={e => { if (e.key === "Enter") commit(); }}
         style={mi} />
-      <div style={{ display: "flex", alignItems: "center", gap: 2, marginTop: 2 }}>
-        <input type="number" min="0" step="1" value={d.qty} title="实际收到数量"
-          onChange={e => setD(x => ({ ...x, qty: e.target.value }))}
-          onKeyDown={e => { if (e.key === "Enter") commit(); }}
-          style={{ ...mi, width: 42, textAlign: "center", fontWeight: 700, color: tone }} />
-        <span style={{ fontSize: 9.5, color: C.faint, whiteSpace: "nowrap" }}>
-          /{q}{busy ? " ·存" : ""}
-        </span>
+      {fillRow("good", "良品", C.brand, "没问题")}
+      {fillRow("diff", "差异", C.watch, delta > 0 ? `少${delta}件` : delta < 0 ? `多${-delta}件` : "数量不符")}
+      {fillRow("qc", "质检", C.drop, "破损/不良")}
+      <div style={{ fontSize: 9, color: tone, marginTop: 2, textAlign: "right", whiteSpace: "nowrap" }}>
+        实收 {recvN}/{q}{busy ? " ·存" : delta !== 0 ? ` · ${delta > 0 ? "少" + delta : "多" + (-delta)}` : " · 齐"}
       </div>
     </div>
   );
@@ -8398,8 +8414,8 @@ function Purchase() {
       supabase.from("purchase_suppliers").select("*").order("name"),
       // 商品档案（KK 2027-01-01）：采购商品只能从这张表选择
       supabase.from("sku_mapping").select("id,product_name,warehouse_sku,amazon_asin,cd_id,mano_ean,barcode").order("product_name").limit(1000),
-      // v_purchase_overview 是定死的列，is_draft 也要单独取再合并（同 warehouse_in_date）
-      supabase.from("purchase_records").select("id,warehouse_in_date,is_draft").limit(2000),
+      // v_purchase_overview 是定死的列，入库日期/草稿/质检拆分单独取再合并
+      supabase.from("purchase_records").select("id,warehouse_in_date,is_draft,good_qty,diff_qty,damaged_qty").limit(2000),
       // 发货分配一次性取全量（KK 2026-11-28）：行上就要看到「哪个平台发多少」，不能展开才拉
       supabase.from("purchase_batches").select("*").order("ship_date").limit(3000),
     ]);
@@ -8413,6 +8429,9 @@ function Purchase() {
       ...r,
       warehouse_in_date: (dmap[r.id] || {}).warehouse_in_date || null,
       is_draft: !!(dmap[r.id] || {}).is_draft,
+      good_qty: (dmap[r.id] || {}).good_qty ?? null,
+      diff_qty: (dmap[r.id] || {}).diff_qty ?? null,
+      damaged_qty: (dmap[r.id] || {}).damaged_qty ?? null,
     })));
     if (!supR.error) setSupList(supR.data || []);
     else if (!poR.error) setErr(supR.error.message);
@@ -8615,19 +8634,22 @@ function Purchase() {
     }, "修改采购单 · 价格 / 日期 / 备注");
   };
 
-  // 收货录入（KK 2026-12-04）：行上直接填「入库日期 + 收到数量」。
-  // 注意 receive_status 是数据库生成列（GENERATED ... STORED），只能写 received_qty / warehouse_in_date，
-  // 状态由库自动判：0 未到 / 少于采购 部分到 / 有破损或超出 有差异 / 相等 已收齐
+  // 收货录入（KK 2026-12-04 建，2027-01-01 三项拆分）：行上直接填「入库日期 + 良品 + 差异 + 质检问题」。
+  // 实收 received_qty = 良品 good_qty + 质检问题 damaged_qty；receive_status 是数据库生成列，不可手填
   const saveRecv = (r, v) => {
-    const recv = v.qty === "" ? 0 : Math.max(0, Number(v.qty) || 0);
+    const n = s => Math.max(0, Math.floor(Number(s) || 0));
+    const good = n(v.good), diff = n(v.diff), qc = n(v.qc);
     return askPwd(async () => {
       const { error } = await supabase.from("purchase_records").update({
         warehouse_in_date: v.date || null,
-        received_qty: recv,
+        good_qty: good,
+        diff_qty: diff,
+        damaged_qty: qc,
+        received_qty: good + qc,
       }).eq("id", r.id);
       if (error) throw error;
       await load();
-    }, "录入收货 · 入库日期 / 数量");
+    }, "录入收货 · 入库日期 / 良品 / 差异 / 质检问题");
   };
 
   // ---- 付款 / 批次 ----
@@ -8832,8 +8854,8 @@ function Purchase() {
   // 2026-12-04 15:55 三次修正：实测发现截断的根因是「某些列窄于内容 + ellipsis」。
   // 现在：短字段按实测宽度给足（单号 96 / 总额 86 / 已付 76 / 操作 84 …）；
   // 长度不可控的（供应商、产品名、SKU、1688 单号、物流单号）一律改成**自动折行**，多长都完整显示，绝不出现省略号。
-  // 收货列加宽到 126（2026-12-04）：从「只读状态标签」改成行内两个输入（入库日期 + 收到数量）
-  const GRID = "14px 96px 62px 62px 72px 106px 42px 78px 86px 88px 64px 84px 84px 126px 86px 66px 84px minmax(0, 1fr)";
+  // 收货列加宽到 176（2027-01-01）：行内 4 个输入（入库日期 + 良品 / 差异 / 质检问题）
+  const GRID = "14px 96px 62px 62px 72px 106px 42px 78px 86px 88px 64px 84px 84px 176px 86px 66px 84px minmax(0, 1fr)";
   const wrapTd = { whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25 };
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "5px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
@@ -8950,7 +8972,7 @@ function Purchase() {
 
           {!loading && roleReady && (
             <div style={{ background: C.panel, border: `1px solid ${C.line}`, borderRadius: 12, overflow: "auto", maxWidth: "100%" }}>
-              <div style={{ minWidth: 1298 }}>
+              <div style={{ minWidth: 1348 }}>
                 <div style={{ display: "grid", gridTemplateColumns: GRID, background: "#1f3a68" }}>
                   <div style={{ ...th, textAlign: "center" }} />
                   <div style={th}>采购单号</div>
@@ -8965,7 +8987,7 @@ function Purchase() {
                   <div style={{ ...th, textAlign: "center" }} title="线上采购（1688/淘宝）或线下采购（直接找厂家）；选线下时 1688 单号自动变灰">线上线下</div>
                   <div style={{ ...th, textAlign: "center" }}>1688单号</div>
                   <div style={{ ...th, textAlign: "center" }}>物流单号</div>
-                  <div style={{ ...th, textAlign: "center" }} title="入库日期 + 收到数量，直接填；离开这一格即弹密码入库">收货</div>
+                  <div style={{ ...th, textAlign: "center" }} title="入库日期 + 良品 / 差异 / 质检问题三项，直接填；离开这一格即弹密码入库。实收 = 良品 + 质检问题">收货 · 质检</div>
                   <div style={{ ...th, textAlign: "center" }} title="按平台·店铺分配的发货数量，一批一行">分配</div>
                   <div style={{ ...th, textAlign: "center", color: "#cfe0f7" }}>剩余库存</div>
                   <div style={{ ...th, textAlign: "center", borderRight: "none" }}>操作</div>
@@ -9465,7 +9487,7 @@ function Purchase() {
               <div style={{ marginTop: 12, fontSize: 11, color: C.faint }}>
                 {isRequester
                   ? "只填要什么、要多少、哪个店 —— 提交后由雪梅下单定价、夏蕾付款，价格不归你填。"
-                  : "收货状态不用填：录入收货数量后系统自动判定（未到 / 部分到 / 已收齐 / 有差异）。"}
+                  : "收货状态不用填：在表格「收货 · 质检」格填入库日期与良品 / 差异 / 质检问题三项，离开格子弹密码入库，状态由系统自动判定。"}
               </div>
             </div>
             <div style={{ padding: "12px 18px", borderTop: `1px solid ${C.line}`, display: "flex", gap: 8, justifyContent: "flex-end", alignItems: "center" }}>
