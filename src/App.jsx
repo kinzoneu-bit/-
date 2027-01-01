@@ -8994,12 +8994,11 @@ function Purchase() {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
             {[
               ["采购单", `${view.length} 单`, C.ink, "", `${sumQty} 件`],
-              ["采购总额", `¥${purMoney(sumTotal)}`, C.ink, "", `已付 ¥${purMoney(sumPaid)}`],
+              ["草稿", `${nDraft} 单`, nDraft ? C.watch : C.faint, "draft", nDraft ? "必填未齐 · 未取号" : "没有草稿"],
               ["待采购", `${nOrder} 单`, nOrder ? C.watch : C.brand, "order", "需求已提·未下单"],
               ["待付款", `${nPay} 单`, nPay ? C.drop : C.brand, "pay", `未付 ¥${purMoney(sumUnpaid)}`],
               ["待入库", `${nRecv} 单`, nRecv ? C.watch : C.brand, "recv", `未到 ${qtyNotIn} 件`],
-              ["草稿", `${nDraft} 单`, nDraft ? C.watch : C.faint, "draft", nDraft ? "必填未齐 · 未取号" : "没有草稿"],
-              ["已收", `${realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0)} / ${realBase.reduce((a, r) => a + Number(r.qty || 0), 0)}`, realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0) < realBase.reduce((a, r) => a + Number(r.qty || 0), 0) ? C.watch : C.brand, "part", "件"],
+              ["已收", `${realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0)} / ${realBase.reduce((a, r) => a + Number(r.qty || 0), 0)} 件`, realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0) < realBase.reduce((a, r) => a + Number(r.qty || 0), 0) ? C.watch : C.brand, "part", "已收到 / 采购数"],
               ["剩余库存", `${realBase.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "left", "已采购未分配"],
             ].map(([l, v, c, q, sub]) => {
               const on = q && quick === q;
@@ -9022,7 +9021,7 @@ function Purchase() {
           {quick && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, fontSize: 11.5, color: C.sub }}>
               <span>
-                当前只看「{quick === "order" ? "待采购" : quick === "pay" ? "待付款" : quick === "recv" ? "待入库" : quick === "draft" ? "草稿" : quick === "part" ? "部分到货（已收未齐）" : "有剩余库存（已采购未分配）"}」
+                当前只看「{quick === "order" ? "待采购" : quick === "pay" ? "待付款" : quick === "recv" ? "待入库" : quick === "draft" ? "草稿" : quick === "part" ? "已收（已收未齐）" : "有剩余库存（已采购未分配）"}」
                 · {view.length} 单
               </span>
               <span onClick={() => setQuick("")} style={{ cursor: "pointer", color: C.brand, fontWeight: 600 }}>取消</span>
