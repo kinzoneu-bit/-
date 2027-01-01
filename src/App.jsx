@@ -666,6 +666,41 @@ export default function App() {
     </div>
   );
 
+  // 左侧导航分组（header 面包屑与竖栏共用）— KK 2027-01-01
+  const navTabs = [
+    ...(curRole === "warehouse" ? [["purchase", "采购管理"], ["shipments", "发货记录"], ["keywordtrends", "关键词趋势"]] : [
+    ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
+    ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接判定"], ["skumap", "商品信息以及平台SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
+    ["keywordtrends", "关键词趋势"],
+    ...(curRole === "finance" ? [] : [["adanalysis", "广告分析"]]),
+    ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
+    ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
+    ["afterstock", "售后库存"], ["orderrecords", "订单记录"],
+    ...(["admin", "cd_procurement", "finance", "cd_promotion", "cd_supplier"].includes(curRole) ? [["ordersummary", "单品统计"]] : []),
+    ...(["admin", "cd_supplier", "cd_procurement", "finance", "cd_promotion"].includes(curRole) ? [["opsfee", "运维费用"]] : []),
+    ...(["admin", "fr", "cd_procurement", "finance", "cd_supplier"].includes(curRole) ? [["costbook", "成本台账"]] : []),
+    ["storeother", "其他费用"],
+    ...(["admin", "fr", "cd_procurement", "finance", "cd_promotion"].includes(curRole) ? [["storemonthly", "月度核算"]] : []),
+    ...(["admin", "cd_procurement", "finance"].includes(curRole) ? [["finance", "财务核算"]] : []),
+    ...(["admin", "fr", "cd_procurement", "finance"].includes(curRole) ? [["officeexpense", "办公室费用"]] : []),
+    ...(session?.user?.email === CASH_OWNER_EMAIL ? [["cashbook", "现金账"]] : [])
+    ])
+  ];
+  const NAV_DEFS = [
+    ["kpi", "监控指标", ["kpi"]],
+    ["dev", "开发", ["shelf", "overview", "progress"]],
+    ["promo", "广告推广", ["score", "skumap", "track", "asinlife", "keywordtrends", "adanalysis"]],
+    ["supply", "供应链", ["purchase", "shipments", "inventory", "stockrecon", "afterstock", "orderrecords", "ordersummary"]],
+    ["fin", "财务", ["opsfee", "costbook", "storeother", "storemonthly", "finance", "officeexpense", "cashbook"]],
+  ];
+  const navGroups = NAV_DEFS
+    .map(([key, label, keys]) => ({ key, label, items: navTabs.filter(t => keys.includes(t[0])) }))
+    .filter(g => g.items.length);
+  const groupOfTab = {};
+  navGroups.forEach(g => g.items.forEach(t => { groupOfTab[t[0]] = g.key; }));
+  const curGroup = navGroups.find(g => g.items.some(t => t[0] === tab));
+  const curTabLabel = (navTabs.find(t => t[0] === tab) || [])[1] || "";
+
   return (
     <div style={{ background: C.bg, color: C.ink, minHeight: "100vh", fontFamily: "'Inter',system-ui,sans-serif", display: "flex", flexWrap: "wrap", alignItems: "stretch" }}>
       <style>{`
@@ -676,76 +711,39 @@ export default function App() {
         .prow:hover { background:#f2f7fc; cursor:pointer; }
       `}</style>
 
-      {/* header */}
-      <div style={{ background: C.panel, borderBottom: `1px solid ${C.line}`, padding: "16px 28px", display: "flex", alignItems: "center", gap: 16, boxShadow: "0 1px 2px rgba(24,34,46,.04)", flexBasis: "100%" }}>
-        <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: ".01em" }}>西欧运营体系</div>
+      {/* header（KK 2027-01-01 压扁 + 面包屑：模块 / 当前页） */}
+      <div style={{ background: C.panel, borderBottom: `1px solid ${C.line}`, padding: "7px 18px", display: "flex", alignItems: "center", gap: 14, boxShadow: "0 1px 2px rgba(24,34,46,.04)", flexBasis: "100%" }}>
+        <div style={{ fontSize: 14, fontWeight: 700, letterSpacing: ".01em" }}>西欧运营体系</div>
+        <div style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+          {curGroup && <>
+            <span style={{ color: C.sub }}>{curGroup.label}</span>
+            <span style={{ color: C.faint }}>/</span>
+            <span style={{ color: C.brand, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{curTabLabel}</span>
+          </>}
+        </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 12 }}>
           <span style={{ fontSize: 11, color: C.faint }}>{session.user.email}</span>
           <button onClick={() => supabase.auth.signOut()}
-            style={{ fontSize: 11, color: C.sub, background: "transparent", border: `1px solid ${C.line}`, padding: "3px 10px", borderRadius: 6, cursor: "pointer" }}>
+            style={{ fontSize: 11, color: C.sub, background: "transparent", border: `1px solid ${C.line}`, padding: "2px 9px", borderRadius: 6, cursor: "pointer" }}>
             退出
           </button>
         </div>
       </div>
 
       {/* 左侧竖栏导航（KK 2027-01-01）：大模块点开细分，点中细分后竖栏自动收起
-          模块：监控指标(独立·仅KK) / 开发 / 广告推广 / 供应链(采购→单品统计) / 财务(运维费用→现金账) */}
+          navTabs / navGroups / groupOfTab 在 return 前统一算好，header 面包屑共用 */}
       {(() => {
-        const navTabs = [
-          // 仓储管理: 只看采购入库 + 发货记录 — 2026-11-23 KK 定
-          ...(curRole === "warehouse" ? [["purchase", "采购管理"], ["shipments", "发货记录"], ["keywordtrends", "关键词趋势"]] : [
-          // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
-          ...(session?.user?.email === KPI_OWNER_EMAIL ? [["kpi", "监控指标体系"]] : []),
-          // 产品侧 Tab (类目/链接/监控): 财务专员不需要, 全部隐藏 — KK 2026-09-18
-          ...(curRole === "finance" ? [] : [["shelf", "类目明细"], ["overview", "开发进度"], ["progress", "链接进度"], ["score", "链接判定"], ["skumap", "商品信息以及平台SKU映射"], ["track", "日级跟进"], ["asinlife", "ASIN"]]),
-          ["keywordtrends", "关键词趋势"],
-          ...(curRole === "finance" ? [] : [["adanalysis", "广告分析"]]),
-          ["purchase", "采购管理"], ["shipments", "发货记录"], ["inventory", "库存统计"],
-          // 库存对账: 库存减少 vs 订单出单，运营/财务/供应链可见 — KK 2026-11-26 定
-          ...(["admin", "fr", "cd_supplier", "cd_procurement", "cd_promotion", "finance"].includes(curRole) ? [["stockrecon", "库存对账"]] : []),
-          ["afterstock", "售后库存"], ["orderrecords", "订单记录"],
-          // 单品月度订单统计: 紧跟「订单记录」+ admin/黄丹/财务专员 — 2026-09-18 KK 定；2026-12-28 KK 开放给诗琪(cd_promotion)+雪梅(cd_supplier)
-          ...(["admin", "cd_procurement", "finance", "cd_promotion", "cd_supplier"].includes(curRole) ? [["ordersummary", "单品统计"]] : []),
-          // 店铺运维费用: admin + 成都·供应链 + 成都·采购(黄丹) + 财务专员 + 成都·推广(诗琪) — 2026-10-20 KK 定
-          ...(["admin", "cd_supplier", "cd_procurement", "finance", "cd_promotion"].includes(curRole) ? [["opsfee", "运维费用"]] : []),
-          // 成本台账: 所有成本项归集与缺失情况一目了然 — KK 2026-11-25 定
-          ...(["admin", "fr", "cd_procurement", "finance", "cd_supplier"].includes(curRole) ? [["costbook", "成本台账"]] : []),
-          // 店铺其他费用: 全部成员 — 2026-09-17 KK 定
-          ["storeother", "其他费用"],
-          // 店铺月度核算: admin + fr + 黄丹(仅三家) + 夏蕾 + 诗琪 — KK 2026-11-30 开放诗琪
-          // 注: 能进页面 ≠ 能看全部。人工/场地/办公室费用明细/净利润 四行只 admin 可见 (组件内过滤)
-          ...(["admin", "fr", "cd_procurement", "finance", "cd_promotion"].includes(curRole) ? [["storemonthly", "月度核算"]] : []),
-          // 财务核算: admin + 成都采购(黄丹) + 财务专员 — 2026-09-18 KK 定
-          ...(["admin", "cd_procurement", "finance"].includes(curRole) ? [["finance", "财务核算"]] : []),
-          // 办公室费用明细: 可见 = admin(你) + fr(泺伊) + 黄丹 + 财务专员(夏蕾); 登记只有黄丹 — KK 2026-09-18 定
-          ...(["admin", "fr", "cd_procurement", "finance"].includes(curRole) ? [["officeexpense", "办公室费用"]] : []),
-          // 现金账: 只有 KK 本人可见 — 按邮箱锁, 其他 admin(bot) 看不到 — KK 2026-11-22 定
-          ...(session?.user?.email === CASH_OWNER_EMAIL ? [["cashbook", "现金账"]] : [])
-          ])
-        ];
-        const DEFS = [
-          ["kpi", "监控指标", ["kpi"]],
-          ["dev", "开发", ["shelf", "overview", "progress"]],
-          ["promo", "广告推广", ["score", "skumap", "track", "asinlife", "keywordtrends", "adanalysis"]],
-          ["supply", "供应链", ["purchase", "shipments", "inventory", "stockrecon", "afterstock", "orderrecords", "ordersummary"]],
-          ["fin", "财务", ["opsfee", "costbook", "storeother", "storemonthly", "finance", "officeexpense", "cashbook"]],
-        ];
-        const groups = DEFS
-          .map(([key, label, keys]) => ({ key, label, items: navTabs.filter(t => keys.includes(t[0])) }))
-          .filter(g => g.items.length);
-        const groupOfTab = {};
-        groups.forEach(g => g.items.forEach(t => { groupOfTab[t[0]] = g.key; }));
         return (
           <div style={{ width: navOpen ? 192 : 46, flexShrink: 0, background: C.panel, borderRight: `1px solid ${C.line}`,
             padding: navOpen ? "10px 8px" : "10px 5px", transition: "width .15s ease",
             position: "sticky", top: 0, alignSelf: "flex-start", maxHeight: "100vh", overflowY: "auto" }}>
-            <div className="tab" onClick={() => { if (!navOpen) setNavGroup(groupOfTab[tab] || groups[0]?.key || ""); setNavOpen(o => !o); }}
+            <div className="tab" onClick={() => { if (!navOpen) setNavGroup(groupOfTab[tab] || navGroups[0]?.key || ""); setNavOpen(o => !o); }}
               title={navOpen ? "收起导航" : "展开导航"}
               style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, color: C.sub, padding: "6px 8px" }}>
               <span style={{ fontSize: 15, lineHeight: 1 }}>☰</span>
               {navOpen && <span>导航</span>}
             </div>
-            {navOpen && groups.map(g => {
+            {navOpen && navGroups.map(g => {
               const hasActive = g.items.some(t => t[0] === tab);
               const open = navGroup === g.key;
               return (
