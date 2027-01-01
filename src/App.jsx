@@ -8700,6 +8700,9 @@ function Purchase() {
   const needPay = (r) => !isDraft(r) && isOrdered(r) && (r.pay_status_calc || "unpaid") !== "paid";
   const needRecv = (r) => !isDraft(r) && (r.receive_status || "pending") !== "received";
 
+  // 采购数量 − 已分配批次合计 = 在库（还没分给平台/店铺的货）— KK 2026-11-28
+  const inStockOf = (r) => Math.max(0, Number(r.qty || 0) - Number(r.ship_qty || 0));
+
   // base = 只受「店铺 + 关键词」影响，统计栏数字跟着店铺走，但不被三态筛选带跑
   const base = rows.filter(r => {
     if (storeF && r.store !== storeF) return false;
@@ -8714,6 +8717,8 @@ function Purchase() {
     if (quick === "order" && !needOrder(r)) return false;
     if (quick === "pay" && !needPay(r)) return false;
     if (quick === "recv" && !needRecv(r)) return false;
+    if (quick === "part" && !(!isDraft(r) && Number(r.received_qty || 0) > 0 && Number(r.received_qty || 0) < Number(r.qty || 0))) return false;
+    if (quick === "left" && !(!isDraft(r) && inStockOf(r) > 0)) return false;
     if (payF && (r.pay_status_calc || "unpaid") !== payF) return false;
     if (recvF && (r.receive_status || "pending") !== recvF) return false;
     return true;
@@ -8734,8 +8739,6 @@ function Purchase() {
   const qtyNotIn = realBase.reduce((a, r) => a + Math.max(0, Number(r.qty || 0) - Number(r.received_qty || 0)), 0);
   // 需求方在「雪梅下单前」看不到任何金额，下单后才开放成本（KK 定的后段可见）
   const hideCost = (r) => isRequester && !isOrdered(r);
-  // 采购数量 − 已分配批次合计 = 在库（还没分给平台/店铺的货）— KK 2026-11-28
-  const inStockOf = (r) => Math.max(0, Number(r.qty || 0) - Number(r.ship_qty || 0));
 
   // ---- 样式 ----
   // 付款渠道固定四种（KK 2026-12-04 定）；「对公」并入「银行转账」
@@ -8827,8 +8830,8 @@ function Purchase() {
               ["待付款", `${nPay} 单`, nPay ? C.drop : C.brand, "pay", `未付 ¥${purMoney(sumUnpaid)}`],
               ["待入库", `${nRecv} 单`, nRecv ? C.watch : C.brand, "recv", `未到 ${qtyNotIn} 件`],
               ["草稿", `${nDraft} 单`, nDraft ? C.watch : C.faint, "draft", nDraft ? "必填未齐 · 未取号" : "没有草稿"],
-              ["已收", `${sumRecv} / ${sumQty}`, sumRecv < sumQty ? C.watch : C.brand, "", "件"],
-              ["剩余库存", `${realBase.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "", "已采购未分配"],
+              ["已收", `${realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0)} / ${realBase.reduce((a, r) => a + Number(r.qty || 0), 0)}`, realBase.reduce((a, r) => a + Number(r.received_qty || 0), 0) < realBase.reduce((a, r) => a + Number(r.qty || 0), 0) ? C.watch : C.brand, "part", "件"],
+              ["剩余库存", `${realBase.reduce((a, r) => a + inStockOf(r), 0)} 件`, C.de, "left", "已采购未分配"],
             ].map(([l, v, c, q, sub]) => {
               const on = q && quick === q;
               return (
@@ -8850,7 +8853,7 @@ function Purchase() {
           {quick && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, fontSize: 11.5, color: C.sub }}>
               <span>
-                当前只看「{quick === "order" ? "待采购" : quick === "pay" ? "待付款" : "待入库"}」
+                当前只看「{quick === "order" ? "待采购" : quick === "pay" ? "待付款" : quick === "recv" ? "待入库" : quick === "draft" ? "草稿" : quick === "part" ? "部分到货（已收未齐）" : "有剩余库存（已采购未分配）"}」
                 · {view.length} 单
               </span>
               <span onClick={() => setQuick("")} style={{ cursor: "pointer", color: C.brand, fontWeight: 600 }}>取消</span>
