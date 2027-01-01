@@ -8747,7 +8747,7 @@ function Purchase() {
   // 现在：短字段按实测宽度给足（单号 96 / 总额 86 / 已付 76 / 操作 84 …）；
   // 长度不可控的（供应商、产品名、SKU、1688 单号、物流单号）一律改成**自动折行**，多长都完整显示，绝不出现省略号。
   // 收货列加宽到 126（2026-12-04）：从「只读状态标签」改成行内两个输入（入库日期 + 收到数量）
-  const GRID = "14px 96px 62px 62px 72px 106px 42px 78px 86px 88px 64px 84px 84px 126px 66px 86px 84px minmax(0, 1fr)";
+  const GRID = "14px 96px 62px 62px 72px 106px 42px 78px 86px 88px 64px 84px 84px 126px 86px 66px 84px minmax(0, 1fr)";
   const wrapTd = { whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25 };
   const th = { padding: "8px 7px", fontSize: 11.5, color: "#fff", fontWeight: 600, borderRight: "1px solid #2a4a78", whiteSpace: "nowrap" };
   const td = { padding: "5px 7px", fontSize: 12, color: C.ink, borderRight: `1px solid ${C.line}`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
@@ -8880,8 +8880,8 @@ function Purchase() {
                   <div style={{ ...th, textAlign: "center" }}>1688单号</div>
                   <div style={{ ...th, textAlign: "center" }}>物流单号</div>
                   <div style={{ ...th, textAlign: "center" }} title="入库日期 + 收到数量，直接填；离开这一格即弹密码入库">收货</div>
-                  <div style={{ ...th, textAlign: "center", color: "#cfe0f7" }}>剩余库存</div>
                   <div style={{ ...th, textAlign: "center" }} title="按平台·店铺分配的发货数量，一批一行">分配</div>
+                  <div style={{ ...th, textAlign: "center", color: "#cfe0f7" }}>剩余库存</div>
                   <div style={{ ...th, textAlign: "center", borderRight: "none" }}>操作</div>
                   <div style={{ ...th, borderRight: "none" }} />
                 </div>
@@ -8959,17 +8959,6 @@ function Purchase() {
                           {r.tracking_no || <span style={{ color: C.faint }}>—</span>}
                         </div>
                         <POReceiptCell r={r} canEdit={canRecv && !isDraft(r)} onSubmit={saveRecv} />
-                        {/* 剩余库存 = 采购数量 − 已分配（KK 2026-11-28）：蓝色单独一列，
-                            为 0 就不给「再发一批」，防超发 */}
-                        <div style={{ ...td, textAlign: "center" }}>
-                          <span style={{ fontSize: 13, fontWeight: 700, color: inStockOf(r) > 0 ? C.de : C.faint }}>
-                            {inStockOf(r)}
-                          </span>
-                          <span style={{ fontSize: 10, color: C.faint, marginLeft: 1 }}>件</span>
-                          {inStockOf(r) === 0 && (
-                            <div style={{ fontSize: 9.5, color: C.faint, marginTop: -1 }}>已发完</div>
-                          )}
-                        </div>
                         <div style={{ ...td, padding: "5px 6px", whiteSpace: "normal" }} onClick={e => e.stopPropagation()}>
                           {/* 分配标签统一一列向下排（KK 2026-12-04）：多批时不再左右并排，行宽可控 */}
                           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
@@ -8993,6 +8982,17 @@ function Purchase() {
                           ) : canBat && bs.length > 0 ? (
                             <div style={{ fontSize: 10, color: C.faint, marginTop: 3, whiteSpace: "nowrap" }}>已全部分配</div>
                           ) : null}
+                        </div>
+                        {/* 剩余库存 = 采购数量 − 已分配（KK 2026-11-28）：蓝色单独一列，
+                            为 0 就不给「再发一批」，防超发；2027-01-01 与「分配」列换序，放在分配后面 */}
+                        <div style={{ ...td, textAlign: "center" }}>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: inStockOf(r) > 0 ? C.de : C.faint }}>
+                            {inStockOf(r)}
+                          </span>
+                          <span style={{ fontSize: 10, color: C.faint, marginLeft: 1 }}>件</span>
+                          {inStockOf(r) === 0 && (
+                            <div style={{ fontSize: 9.5, color: C.faint, marginTop: -1 }}>已发完</div>
+                          )}
                         </div>
                         <div style={{ ...td, textAlign: "center", borderRight: "none" }} onClick={e => e.stopPropagation()}>
                           {canPO && <button onClick={() => editPO(r)} style={{ ...btnO, padding: "3px 8px" }}>改</button>}
