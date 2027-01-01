@@ -591,6 +591,9 @@ const KeywordTrendsPage = React.lazy(() => import("./KeywordTrendsPage"));
 export default function App() {
   const [session, setSession] = useState(undefined); // undefined=loading, null=not logged in
   const [tab, setTab] = useState("overview");
+  // 左侧竖栏导航（KK 2027-01-01）：大模块点开 → 细分 Tab，点中细分后竖栏自动收起
+  const [navOpen, setNavOpen] = useState(true);
+  const [navGroup, setNavGroup] = useState("dev");
   const [sel, setSel] = useState(null);
   const [selSku, setSelSku] = useState("s2");
   const [shelfReady, setShelfReady] = useState(false);
@@ -664,7 +667,7 @@ export default function App() {
   );
 
   return (
-    <div style={{ background: C.bg, color: C.ink, minHeight: "100vh", fontFamily: "'Inter',system-ui,sans-serif" }}>
+    <div style={{ background: C.bg, color: C.ink, minHeight: "100vh", fontFamily: "'Inter',system-ui,sans-serif", display: "flex", flexWrap: "wrap", alignItems: "stretch" }}>
       <style>{`
         * { box-sizing: border-box; }
         .tab { padding:5px 8px; border-radius:6px; cursor:pointer; font-size:12px; letter-spacing:0; border:1px solid transparent; white-space:nowrap; }
@@ -674,7 +677,7 @@ export default function App() {
       `}</style>
 
       {/* header */}
-      <div style={{ background: C.panel, borderBottom: `1px solid ${C.line}`, padding: "16px 28px", display: "flex", alignItems: "center", gap: 16, boxShadow: "0 1px 2px rgba(24,34,46,.04)" }}>
+      <div style={{ background: C.panel, borderBottom: `1px solid ${C.line}`, padding: "16px 28px", display: "flex", alignItems: "center", gap: 16, boxShadow: "0 1px 2px rgba(24,34,46,.04)", flexBasis: "100%" }}>
         <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: ".01em" }}>西欧运营体系</div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 12 }}>
           <span style={{ fontSize: 11, color: C.faint }}>{session.user.email}</span>
@@ -685,9 +688,10 @@ export default function App() {
         </div>
       </div>
 
-      {/* tabs — 紧凑单行 (KK 2026-09-18: 压缩间距, 尽量一行; flexWrap 仅作兜底) */}
-      <div style={{ display: "flex", gap: 4, rowGap: 4, flexWrap: "wrap", padding: "12px 18px 0" }}>
-        {[
+      {/* 左侧竖栏导航（KK 2027-01-01）：大模块点开细分，点中细分后竖栏自动收起
+          模块：监控指标(独立·仅KK) / 开发 / 广告推广 / 供应链(采购→单品统计) / 财务(运维费用→现金账) */}
+      {(() => {
+        const navTabs = [
           // 仓储管理: 只看采购入库 + 发货记录 — 2026-11-23 KK 定
           ...(curRole === "warehouse" ? [["purchase", "采购管理"], ["shipments", "发货记录"], ["keywordtrends", "关键词趋势"]] : [
           // 监控指标体系: 第一页 + 仅 KK 本人可见 (按邮箱锁, 其他 admin 也看不到) — KK 2026-11-23 定
@@ -718,15 +722,60 @@ export default function App() {
           // 现金账: 只有 KK 本人可见 — 按邮箱锁, 其他 admin(bot) 看不到 — KK 2026-11-22 定
           ...(session?.user?.email === CASH_OWNER_EMAIL ? [["cashbook", "现金账"]] : [])
           ])
-        ].map(([k, l]) => (
-          <div key={k} className="tab" onClick={() => setTab(k)}
-            style={{ background: tab === k ? C.panel : "transparent", border: tab === k ? `1px solid ${C.brand}` : "1px solid transparent", color: tab === k ? C.brand : C.sub, fontWeight: tab === k ? 700 : 500, boxShadow: tab === k ? "0 1px 3px rgba(24,34,46,.07)" : "none" }}>
-            {l}
+        ];
+        const DEFS = [
+          ["kpi", "监控指标", ["kpi"]],
+          ["dev", "开发", ["shelf", "overview", "progress"]],
+          ["promo", "广告推广", ["score", "skumap", "track", "asinlife", "keywordtrends", "adanalysis"]],
+          ["supply", "供应链", ["purchase", "shipments", "inventory", "stockrecon", "afterstock", "orderrecords", "ordersummary"]],
+          ["fin", "财务", ["opsfee", "costbook", "storeother", "storemonthly", "finance", "officeexpense", "cashbook"]],
+        ];
+        const groups = DEFS
+          .map(([key, label, keys]) => ({ key, label, items: navTabs.filter(t => keys.includes(t[0])) }))
+          .filter(g => g.items.length);
+        const groupOfTab = {};
+        groups.forEach(g => g.items.forEach(t => { groupOfTab[t[0]] = g.key; }));
+        return (
+          <div style={{ width: navOpen ? 192 : 46, flexShrink: 0, background: C.panel, borderRight: `1px solid ${C.line}`,
+            padding: navOpen ? "10px 8px" : "10px 5px", transition: "width .15s ease",
+            position: "sticky", top: 0, alignSelf: "flex-start", maxHeight: "100vh", overflowY: "auto" }}>
+            <div className="tab" onClick={() => { if (!navOpen) setNavGroup(groupOfTab[tab] || groups[0]?.key || ""); setNavOpen(o => !o); }}
+              title={navOpen ? "收起导航" : "展开导航"}
+              style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, color: C.sub, padding: "6px 8px" }}>
+              <span style={{ fontSize: 15, lineHeight: 1 }}>☰</span>
+              {navOpen && <span>导航</span>}
+            </div>
+            {navOpen && groups.map(g => {
+              const hasActive = g.items.some(t => t[0] === tab);
+              const open = navGroup === g.key;
+              return (
+                <div key={g.key}>
+                  <div onClick={() => setNavGroup(open ? "" : g.key)}
+                    style={{ display: "flex", alignItems: "center", gap: 7, padding: "8px 10px", marginTop: 3, borderRadius: 6,
+                      cursor: "pointer", background: hasActive ? C.brand + "0f" : "transparent",
+                      color: hasActive ? C.brand : C.ink, fontSize: 12.5, fontWeight: 700 }}>
+                    <span style={{ fontSize: 9.5, color: C.faint, width: 10 }}>{open ? "▾" : "▸"}</span>
+                    {g.label}
+                    {hasActive && <span style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: C.brand }} />}
+                  </div>
+                  {open && g.items.map(([k, l]) => (
+                    <div key={k} className="tab" onClick={() => { setTab(k); setNavOpen(false); }}
+                      style={{ display: "block", margin: "2px 0 2px 20px", padding: "6px 10px", whiteSpace: "normal",
+                        background: tab === k ? C.brand + "14" : "transparent",
+                        color: tab === k ? C.brand : C.sub, fontWeight: tab === k ? 700 : 500,
+                        border: tab === k ? `1px solid ${C.brand}55` : "1px solid transparent",
+                        boxShadow: "none" }}>
+                      {l}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
           </div>
-        ))}
-      </div>
+        );
+      })()}
 
-      <div style={{ padding: "20px 24px 60px" }}>
+      <div style={{ padding: "20px 24px 60px", flex: "1 1 0", minWidth: 0 }}>
         {/* 页面级错误兜底: 任何页面渲染报错都不再白屏, 而是把原因显示出来 (便于排查) */}
         <ErrorBoundary key={tab}>
         {tab === "kpi" && <KpiDashboard />}
